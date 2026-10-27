@@ -162,11 +162,11 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     try {
       localStream = await navigator.mediaDevices.getUserMedia({
         audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          // 尝试让浏览器优先选耳机/外接设备
-          channelCount: 1,
+          echoCancellation: true,   // 保留：外放时防回声
+          noiseSuppression: true,   // 保留：环境噪音防护
+          autoGainControl: false,   // 关闭 AGC：保留声音动态范围，音质更自然
+          channelCount: 2,          // 立体声采集（语音房标配）
+          sampleRate: 48000,        // 48kHz 采样
         },
         video: false,
       })
@@ -311,6 +311,49 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
   // ==================== PeerConnection ====================
 
+  /**
+   * 高音质配置：把 Opus 从默认"电话级"提到"音乐级"
+   * - 码率上限 128kbps（默认约 32k）
+   * - 立体声（默认单声道）
+   * - 关闭 DTX（静音段也发全帧，音质连贯）
+   * - CBR 恒定码率（音质稳定）
+   * 全程 try-catch：任何一步失败静默回退默认参数，不影响通话建立
+   */
+  async function applyHighQualityAudio() {
+    if (!pc) return
+    try {
+      const sender = pc.getSenders().find((s) => s.track?.kind === 'audio')
+      if (!sender) return
+
+      const params = sender.getParameters()
+
+      // 码率上限
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}]
+      }
+      params.encodings[0].maxBitrate = 128 * 1024
+
+      // Opus 编码参数（通过 fmtp line）
+      if (params.codecs && params.codecs.length > 0) {
+        const opus = params.codecs.find(
+          (c: any) => c.mimeType.toLowerCase() === 'audio/opus' && c.sdpFmtpLine != null
+        )
+        if (opus) {
+          let fmtp: string = opus.sdpFmtpLine
+          if (!/stereo=/.test(fmtp)) fmtp += ';stereo=1'
+          if (!/maxaveragebitrate=/.test(fmtp)) fmtp += ';maxaveragebitrate=128000'
+          if (!/usedtx=/.test(fmtp)) fmtp += ';usedtx=0'
+          if (!/cbr=/.test(fmtp)) fmtp += ';cbr=1'
+          opus.sdpFmtpLine = fmtp
+        }
+      }
+
+      await sender.setParameters(params)
+    } catch (e) {
+      // Safari 部分参数不支持：静默降级，通话照常
+    }
+  }
+
   function createPeer(): RTCPeerConnection {
     const conn = new RTCPeerConnection({ iceServers: ICE_SERVERS })
 
@@ -415,6 +458,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     // 被叫先建好 peer，等主叫的 offer
     pc = createPeer()
     localStream!.getTracks().forEach((t) => pc!.addTrack(t, localStream!))
+    void applyHighQualityAudio()
     startConnectWatchdog()
   }
 
@@ -607,6 +651,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       try {
         pc = createPeer()
         localStream!.getTracks().forEach((t) => pc!.addTrack(t, localStream!))
+        void applyHighQualityAudio()
         const offer = await pc.createOffer()
         await pc.setLocalDescription(offer)
         ws.voiceSignal({ type: 'offer', sdp: pc.localDescription })
