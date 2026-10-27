@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.vue text eol=lf
+*.ts text eol=lf
+*.php text eol=lf
