@@ -451,34 +451,15 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   /** 开关麦克风 */
   /**
    * 开关麦克风
-   * Safari 上 track.enabled 偶发不生效，额外用 replaceTrack(null) 做双保险，
-   * 保证对端确实收不到声音
+   * 只用 track.enabled（业界标准做法：保持 RTP 流不断，发静音帧），
+   * 不用 replaceTrack(null)——那个在恢复时会导致对端收不到声音
    */
-  async function toggleMute() {
+  function toggleMute() {
     if (!localStream) return
     muted.value = !muted.value
-    const shouldEnable = !muted.value
-
     localStream.getAudioTracks().forEach((t) => {
-      t.enabled = shouldEnable
+      t.enabled = !muted.value
     })
-
-    // 双保险：通知对端停止接收本端音频
-    if (pc) {
-      const senders = pc.getSenders().filter((s) => s.track?.kind === 'audio')
-      for (const sender of senders) {
-        try {
-          if (shouldEnable) {
-            const track = localStream.getAudioTracks()[0]
-            if (track) await sender.replaceTrack(track)
-          } else {
-            await sender.replaceTrack(null)
-          }
-        } catch (e) {
-          // replaceTrack 失败时，track.enabled 仍然生效
-        }
-      }
-    }
   }
 
   /**
@@ -524,23 +505,15 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
    * 支持 setSinkId 的环境：真正切换输出设备
    * 不支持的环境（iOS Safari）：退化为音量开关（Web Audio gain，可靠生效）
    */
-  async function toggleSpeaker() {
-    const next = !speakerMuted.value
-    speakerMuted.value = next
-
-    if (next) {
-      const ok = await switchSink(/earpiece|receiver|听筒|handset/i, '听筒')
-      if (!ok) {
-        setRemoteVolume(0)
-        outputLabel.value = '已静音（该设备不支持切听筒）'
-      } else {
-        setRemoteVolume(1)
-      }
-    } else {
-      const ok = await switchSink(/headphone|headset|earphone|airpods|earbuds|耳机|耳麦/i, null, true)
-      setRemoteVolume(1)
-      if (!ok) outputLabel.value = '扬声器'
-    }
+  /**
+   * 扬声器开关 = 静音/恢复对方的声音
+   * 手机浏览器不提供听筒切换 API（系统级路由，网页无权控制），
+   * 所以这个按钮只做静音远端，用 Web Audio gain 保证全平台可靠生效
+   */
+  function toggleSpeaker() {
+    speakerMuted.value = !speakerMuted.value
+    setRemoteVolume(speakerMuted.value ? 0 : 1)
+    outputLabel.value = speakerMuted.value ? '对方声音已关闭' : ''
   }
 
   /**

@@ -128,7 +128,7 @@ const inSessionControls = computed(() => call.state === 'active' || call.state =
                 <span>{{ call.muted ? '已闭麦' : '闭麦' }}</span>
               </button>
 
-              <!-- 扬声器 / 听筒 -->
+              <!-- 声音开关（静音对方） -->
               <button
                 v-if="call.state === 'active'"
                 class="vc-btn vc-btn--ghost"
@@ -143,7 +143,7 @@ const inSessionControls = computed(() => call.state === 'active' || call.state =
                   <path d="M11 5L6 9H2v6h4l5 4V5z"/>
                   <path d="M23 9l-6 6M17 9l6 6" stroke-linecap="round"/>
                 </svg>
-                <span>{{ call.speakerMuted ? '已切听筒' : '扬声器' }}</span>
+                <span>{{ call.speakerMuted ? '已静音' : '声音' }}</span>
               </button>
 
               <!-- 耳返（建议戴耳机） -->
