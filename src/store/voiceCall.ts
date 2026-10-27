@@ -48,6 +48,10 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let pc: RTCPeerConnection | null = null
   let localStream: MediaStream | null = null
   let remoteAudioEl: HTMLAudioElement | null = null
+  /** Web Audio 链路：用于可靠控制远端音量（Safari 对 audio.volume 支持不佳） */
+  let audioCtx: AudioContext | null = null
+  let remoteSource: MediaStreamAudioSourceNode | null = null
+  let remoteGain: GainNode | null = null
   let ringTimeoutTimer: ReturnType<typeof setTimeout> | null = null
   let connectWatchdog: ReturnType<typeof setTimeout> | null = null
   let bound = false
@@ -80,8 +84,24 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       localStream.getTracks().forEach((t) => t.stop())
       localStream = null
     }
+    // 清理 Web Audio 链路
+    try {
+      remoteSource?.disconnect()
+    } catch (e) {}
+    try {
+      remoteGain?.disconnect()
+    } catch (e) {}
+    remoteSource = null
+    remoteGain = null
+    if (audioCtx) {
+      try {
+        audioCtx.close()
+      } catch (e) {}
+      audioCtx = null
+    }
     if (remoteAudioEl) {
       try {
+        remoteAudioEl.muted = true
         remoteAudioEl.srcObject = null
         remoteAudioEl.remove()
       } catch (e) {}
@@ -152,7 +172,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   }
 
   /**
-   * 把远端音频接到 audio 元素
+   * 把远端音频接到播放链路
+   * 优先走 Web Audio（gain 控制音量，Safari 也可靠）；失败时回退到 audio 元素
    * 输出路由优先级：已选耳机 > 系统默认（插耳机时系统默认通常即耳机）
    */
   function attachRemoteAudio(stream: MediaStream) {
@@ -165,12 +186,55 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       remoteAudioEl = el
     }
     remoteAudioEl.srcObject = stream
-    remoteAudioEl.volume = speakerMuted.value ? 0 : 1
+    setRemoteVolume(speakerMuted.value ? 0 : 1)
     remoteAudioEl.play().catch(() => {
       // 自动播放被拦截：通话场景一般已有用户手势，失败也无妨
     })
+
+    // 建立 Web Audio 链路（用于可靠的音量控制）
+    try {
+      if (!audioCtx) {
+        const Ctx = window.AudioContext || (window as any).webkitAudioContext
+        if (Ctx) audioCtx = new Ctx()
+      }
+      if (audioCtx) {
+        if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {})
+        // 清理旧的链路
+        try {
+          remoteSource?.disconnect()
+        } catch (e) {}
+        remoteSource = audioCtx.createMediaStreamSource(stream)
+        remoteGain = audioCtx.createGain()
+        remoteGain.gain.value = speakerMuted.value ? 0 : 1
+        remoteSource.connect(remoteGain)
+        remoteGain.connect(audioCtx.destination)
+        // 走 Web Audio 后，audio 元素静音避免双声道叠加
+        remoteAudioEl.muted = true
+      }
+    } catch (e) {
+      // Web Audio 不可用则继续用 audio 元素
+    }
+
     // 通话建立后主动选择一次输出设备（优先耳机）
     void applyBestOutput()
+  }
+
+  /** 设置远端音量（同时作用于 audio 元素与 Web Audio） */
+  function setRemoteVolume(v: number) {
+    if (remoteAudioEl) {
+      try {
+        remoteAudioEl.volume = v
+      } catch (e) {
+        // iOS Safari 的 volume 只读，忽略
+      }
+    }
+    if (remoteGain && audioCtx) {
+      remoteGain.gain.setValueAtTime(v, audioCtx.currentTime)
+    }
+    // Web Audio 生效时 audio 元素保持静音
+    if (remoteAudioEl && audioCtx && remoteGain) {
+      remoteAudioEl.muted = true
+    }
   }
 
   /** 当前选中的输出设备 ID（空 = 未指定，走系统默认） */
@@ -373,40 +437,34 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   }
 
   /** 开关麦克风 */
-  function toggleMute() {
+  /**
+   * 开关麦克风
+   * Safari 上 track.enabled 偶发不生效，额外用 replaceTrack(null) 做双保险，
+   * 保证对端确实收不到声音
+   */
+  async function toggleMute() {
     if (!localStream) return
     muted.value = !muted.value
+    const shouldEnable = !muted.value
+
     localStream.getAudioTracks().forEach((t) => {
-      t.enabled = !muted.value
+      t.enabled = shouldEnable
     })
-  }
 
-  /** 开关扬声器（远端音量） */
-  /**
-   * 扬声器 / 听筒切换
-   * 支持 setSinkId 的环境：在「耳机」「扬声器」之间真正切换输出设备
-   * 不支持的环境（如 iOS Safari）：退化为静音开关，并提示能力限制
-   */
-  async function toggleSpeaker() {
-    const next = !speakerMuted.value
-    speakerMuted.value = next
-
-    if (!remoteAudioEl) return
-
-    if (next) {
-      // 关闭扬声器 → 尽量切到听筒（设备 label 含 earpiece/receiver/听筒）
-      const ok = await switchSink(/earpiece|receiver|听筒|handset/i, '听筒')
-      if (!ok) {
-        // 找不到听筒设备：退化为静音
-        remoteAudioEl.volume = 0
-        outputLabel.value = '已静音（该设备不支持切换听筒）'
-      }
-    } else {
-      // 恢复 → 优先耳机，其次扬声器
-      const ok = await switchSink(/headphone|headset|earphone|airpods|earbuds|耳机|耳麦/i, null, true)
-      if (!ok) {
-        remoteAudioEl.volume = 1
-        outputLabel.value = '扬声器'
+    // 双保险：通知对端停止接收本端音频
+    if (pc) {
+      const senders = pc.getSenders().filter((s) => s.track?.kind === 'audio')
+      for (const sender of senders) {
+        try {
+          if (shouldEnable) {
+            const track = localStream.getAudioTracks()[0]
+            if (track) await sender.replaceTrack(track)
+          } else {
+            await sender.replaceTrack(null)
+          }
+        } catch (e) {
+          // replaceTrack 失败时，track.enabled 仍然生效
+        }
       }
     }
   }
@@ -429,7 +487,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       if (target) {
         await (remoteAudioEl as any).setSinkId(target.deviceId)
         currentSinkId = target.deviceId
-        remoteAudioEl.volume = 1
+        setRemoteVolume(1)
         outputLabel.value = target.label || fallback || '已切换'
         return true
       }
@@ -437,7 +495,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       if (allowDefault) {
         await (remoteAudioEl as any).setSinkId('default')
         currentSinkId = 'default'
-        remoteAudioEl.volume = 1
+        setRemoteVolume(1)
         outputLabel.value = fallback || '系统默认输出'
         return true
       }
@@ -449,9 +507,36 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
+  /**
+   * 扬声器 / 听筒切换
+   * 支持 setSinkId 的环境：真正切换输出设备
+   * 不支持的环境（iOS Safari）：退化为音量开关（Web Audio gain，可靠生效）
+   */
+  async function toggleSpeaker() {
+    const next = !speakerMuted.value
+    speakerMuted.value = next
+
+    if (next) {
+      const ok = await switchSink(/earpiece|receiver|听筒|handset/i, '听筒')
+      if (!ok) {
+        setRemoteVolume(0)
+        outputLabel.value = '已静音（该设备不支持切听筒）'
+      } else {
+        setRemoteVolume(1)
+      }
+    } else {
+      const ok = await switchSink(/headphone|headset|earphone|airpods|earbuds|耳机|耳麦/i, null, true)
+      setRemoteVolume(1)
+      if (!ok) outputLabel.value = '扬声器'
+    }
+  }
+
   /** 标记通话为 active（供 UI 兜底调用） */
   function markActive() {
-    if (state.value === 'connecting' || state.value === 'calling') {
+    // Safari 等浏览器要求音频上下文在用户手势后恢复
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {})
+    }    if (state.value === 'connecting' || state.value === 'calling') {
       if (connectWatchdog) {
         clearTimeout(connectWatchdog)
         connectWatchdog = null
