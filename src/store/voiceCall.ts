@@ -100,6 +100,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       connectWatchdog = null
     }
     cleanupPeer()
+    currentSinkId = ''
     state.value = 'idle'
     peerUserId.value = null
     peerNickname.value = ''
@@ -151,7 +152,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   }
 
   /**
-   * 把远端音频接到 audio 元素并强制走默认输出设备（跟随系统，插耳机自动走耳机）
+   * 把远端音频接到 audio 元素
+   * 输出路由优先级：已选耳机 > 系统默认（插耳机时系统默认通常即耳机）
    */
   function attachRemoteAudio(stream: MediaStream) {
     if (!remoteAudioEl) {
@@ -167,28 +169,68 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     remoteAudioEl.play().catch(() => {
       // 自动播放被拦截：通话场景一般已有用户手势，失败也无妨
     })
-    updateOutputLabel()
+    // 通话建立后主动选择一次输出设备（优先耳机）
+    void applyBestOutput()
   }
 
-  /** 读取当前音频输出设备名（仅支持 setSinkId 的浏览器可枚举） */
-  async function updateOutputLabel() {
+  /** 当前选中的输出设备 ID（空 = 未指定，走系统默认） */
+  let currentSinkId = ''
+
+  /** 选中「最好的」输出设备：优先耳机类设备，其次系统默认 */
+  async function applyBestOutput() {
+    if (!remoteAudioEl || typeof (remoteAudioEl as any).setSinkId !== 'function') {
+      outputLabel.value = '系统默认输出（该浏览器不支持切换）'
+      return
+    }
     try {
-      const devices = await navigator.mediaDevices.enumerateDevices()
-      const outputs = devices.filter((d) => d.kind === 'audiooutput')
+      let devices = await navigator.mediaDevices.enumerateDevices()
+      let outputs = devices.filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default')
+
+      // 部分浏览器首次枚举拿不到 label（未授权时），申请麦克风后再试一次
+      if (outputs.length === 0 || outputs.every((d) => !d.label)) {
+        try {
+          const tmp = await navigator.mediaDevices.getUserMedia({ audio: true })
+          tmp.getTracks().forEach((t) => t.stop())
+          devices = await navigator.mediaDevices.enumerateDevices()
+          outputs = devices.filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default')
+        } catch (e) {
+          // 拿不到就算了
+        }
+      }
+
       if (outputs.length === 0) {
         outputLabel.value = '系统默认输出'
         return
       }
-      // 无法可靠拿到“当前正在使用”的输出，只在标签里提示默认设备
-      const def = outputs.find((d) => d.deviceId === 'default') || outputs[0]
-      outputLabel.value = def.label || '系统默认输出'
-      // 若浏览器支持 setSinkId 且是默认设备，主动设置一次
-      if (remoteAudioEl && typeof (remoteAudioEl as any).setSinkId === 'function' && def.deviceId) {
-        // 不指定具体设备，交给系统默认，耳机插入时会自动切换
+
+      // 找耳机：label 里含耳机/耳麦/headphone/headset/earphone/airpods 等
+      const headsetRe = /headphone|headset|earphone|airpods|earbuds|耳机|耳麦/i
+      const headset = outputs.find((d) => headsetRe.test(d.label || ''))
+
+      if (headset) {
+        await (remoteAudioEl as any).setSinkId(headset.deviceId)
+        currentSinkId = headset.deviceId
+        outputLabel.value = headset.label || '耳机'
+        return
       }
+
+      // 没有耳机：走系统默认（手机上是听筒/扬声器由系统决定）
+      await (remoteAudioEl as any).setSinkId('default')
+      currentSinkId = 'default'
+      outputLabel.value = '扬声器'
     } catch (e) {
       outputLabel.value = '系统默认输出'
     }
+  }
+
+  /** 通话中热插拔耳机：监听设备变化，自动切到耳机 */
+  function bindDeviceChange() {
+    if (!navigator.mediaDevices?.addEventListener) return
+    navigator.mediaDevices.addEventListener('devicechange', () => {
+      if (isActive.value || state.value === 'connecting') {
+        void applyBestOutput()
+      }
+    })
   }
 
   // ==================== PeerConnection ====================
@@ -340,10 +382,70 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   }
 
   /** 开关扬声器（远端音量） */
-  function toggleSpeaker() {
-    speakerMuted.value = !speakerMuted.value
-    if (remoteAudioEl) {
-      remoteAudioEl.volume = speakerMuted.value ? 0 : 1
+  /**
+   * 扬声器 / 听筒切换
+   * 支持 setSinkId 的环境：在「耳机」「扬声器」之间真正切换输出设备
+   * 不支持的环境（如 iOS Safari）：退化为静音开关，并提示能力限制
+   */
+  async function toggleSpeaker() {
+    const next = !speakerMuted.value
+    speakerMuted.value = next
+
+    if (!remoteAudioEl) return
+
+    if (next) {
+      // 关闭扬声器 → 尽量切到听筒（设备 label 含 earpiece/receiver/听筒）
+      const ok = await switchSink(/earpiece|receiver|听筒|handset/i, '听筒')
+      if (!ok) {
+        // 找不到听筒设备：退化为静音
+        remoteAudioEl.volume = 0
+        outputLabel.value = '已静音（该设备不支持切换听筒）'
+      }
+    } else {
+      // 恢复 → 优先耳机，其次扬声器
+      const ok = await switchSink(/headphone|headset|earphone|airpods|earbuds|耳机|耳麦/i, null, true)
+      if (!ok) {
+        remoteAudioEl.volume = 1
+        outputLabel.value = '扬声器'
+      }
+    }
+  }
+
+  /**
+   * 按正则匹配设备并切换输出
+   * @param re       设备标签匹配规则
+   * @param fallback 匹配不到时的显示名（null 表示走默认）
+   * @param allowDefault 匹配不到时是否回落到系统默认设备
+   */
+  async function switchSink(re: RegExp, fallback: string | null, allowDefault = false): Promise<boolean> {
+    if (!remoteAudioEl || typeof (remoteAudioEl as any).setSinkId !== 'function') {
+      return false
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices()
+      const outputs = devices.filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default')
+      const target = outputs.find((d) => re.test(d.label || ''))
+
+      if (target) {
+        await (remoteAudioEl as any).setSinkId(target.deviceId)
+        currentSinkId = target.deviceId
+        remoteAudioEl.volume = 1
+        outputLabel.value = target.label || fallback || '已切换'
+        return true
+      }
+
+      if (allowDefault) {
+        await (remoteAudioEl as any).setSinkId('default')
+        currentSinkId = 'default'
+        remoteAudioEl.volume = 1
+        outputLabel.value = fallback || '系统默认输出'
+        return true
+      }
+
+      if (fallback) outputLabel.value = `未找到${fallback}`
+      return false
+    } catch (e) {
+      return false
     }
   }
 
@@ -365,6 +467,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   function bindEvents() {
     if (bound) return
     bound = true
+    bindDeviceChange()
     const ws = useWebSocketStore()
 
     // 收到呼叫

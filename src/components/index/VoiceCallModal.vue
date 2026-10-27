@@ -127,12 +127,12 @@ const avatarText = computed(() => (call.peerNickname || '?').slice(0, 1))
                 <span class="call-btn__label">{{ call.muted ? '已静音' : '静音' }}</span>
               </button>
 
-              <!-- 扬声器 -->
+              <!-- 扬声器 / 听筒 / 耳机 切换 -->
               <button
                 v-if="call.state === 'active'"
                 class="call-btn call-btn--ghost"
                 :class="{ 'is-on': call.speakerMuted }"
-                :title="call.speakerMuted ? '打开声音' : '关闭声音'"
+                :title="call.speakerMuted ? '切回扬声器' : '切到听筒'"
                 @click="call.toggleSpeaker()"
               >
                 <svg v-if="!call.speakerMuted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -143,7 +143,7 @@ const avatarText = computed(() => (call.peerNickname || '?').slice(0, 1))
                   <path d="M11 5L6 9H2v6h4l5 4V5z" />
                   <path d="M23 9l-6 6M17 9l6 6" stroke-linecap="round" />
                 </svg>
-                <span class="call-btn__label">{{ call.speakerMuted ? '已关闭' : '扬声器' }}</span>
+                <span class="call-btn__label">{{ call.speakerMuted ? '已切听筒' : '扬声器' }}</span>
               </button>
 
               <!-- 挂断 -->
