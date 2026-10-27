@@ -89,6 +89,24 @@ const inSessionControls = computed(() => call.state === 'active' || call.state =
             {{ call.inputLabel || '默认麦克风' }} · {{ call.outputLabel }}
           </div>
 
+          <!-- 音质模式切换 -->
+          <div v-if="call.state === 'active'" class="vc-mode">
+            <button
+              class="vc-mode__btn"
+              :class="{ 'is-active': call.audioMode === 'voice' }"
+              @click="call.setAudioMode('voice')"
+            >
+              通话
+            </button>
+            <button
+              class="vc-mode__btn"
+              :class="{ 'is-active': call.audioMode === 'music' }"
+              @click="call.setAudioMode('music')"
+            >
+              唱歌
+            </button>
+          </div>
+
           <!-- 音量增益调节（仅通话中） -->
           <div v-if="call.state === 'active'" class="vc-gain">
             <svg class="vc-gain__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -285,6 +303,54 @@ const inSessionControls = computed(() => call.state === 'active' || call.state =
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+// ==================== 音质模式 ====================
+.vc-mode {
+  display: flex;
+  gap: $spacing-xs;
+  margin-top: $spacing-md;
+  padding: 3px;
+  border-radius: $border-radius-round;
+  background: $bg-color-page;
+  border: 1px solid $border-base;
+}
+
+.vc-mode__btn {
+  padding: 5px 16px;
+  border: none;
+  border-radius: $border-radius-round;
+  background: transparent;
+  color: $text-tertiary;
+  font-size: $font-size-xs;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background $transition-fast, color $transition-fast;
+
+  &.is-active {
+    background: $primary-color;
+    color: #fff;
+    font-weight: $font-weight-medium;
+  }
+
+  &:not(.is-active):hover {
+    color: $text-secondary;
+  }
+}
+
+:global(.dark-mode) {
+  .vc-mode {
+    background: $bg-color-page-dark;
+    border-color: $border-base-dark;
+  }
+
+  .vc-mode__btn {
+    color: $text-tertiary-dark;
+
+    &:not(.is-active):hover {
+      color: $text-secondary-dark;
+    }
+  }
 }
 
 // ==================== 音量增益 ====================

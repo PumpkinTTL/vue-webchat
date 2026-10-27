@@ -46,8 +46,19 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   /** 当前使用的麦克风设备名 */
   const inputLabel = ref<string>('')
   const errorMessage = ref<string>('')
-  /** 远端增益倍数（1.0 = 原始，最高 3.0） */
+  /** 远端增益倍数（1.0 = 原始，最高 5.0） */
   const remoteGainValue = ref(1)
+
+  /**
+   * 音质模式
+   * voice  ：通话优先（开回声消除 + 降噪，抗噪抗回声）
+   * music  ：音质优先（关回声消除 + 降噪，保留人声细节，需戴耳机）
+   */
+  const audioMode = ref<'voice' | 'music'>('voice')
+
+  /** 只有在 music 模式下才关闭浏览器的自动处理 */
+  const echoCancellation = computed(() => audioMode.value === 'voice')
+  const noiseSuppression = computed(() => audioMode.value === 'voice')
 
   let pc: RTCPeerConnection | null = null
   let localStream: MediaStream | null = null
@@ -179,9 +190,12 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     try {
       localStream = await navigator.mediaDevices.getUserMedia({
         audio: {
-          echoCancellation: true,   // 保留：外放时防回声
-          noiseSuppression: true,   // 保留：环境噪音防护
-          autoGainControl: false,   // 关闭 AGC：保留声音动态范围，音质更自然
+          // 外放时必须开（防回声），戴耳机时可关以提升音质
+          echoCancellation: echoCancellation.value,
+          // 降噪：WebRTC 内置算法会削掉部分人声细节，K 歌场景建议关
+          noiseSuppression: noiseSuppression.value,
+          // 自动增益会压扁动态范围，唱歌时严重损失表现力，默认关
+          autoGainControl: false,
           channelCount: 2,          // 立体声采集（语音房标配）
           sampleRate: 48000,        // 48kHz 采样
         },
@@ -282,6 +296,41 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         remoteAudioEl.volume = Math.min(1, safe)
       } catch (e) {
         // iOS Safari 的 volume 只读，忽略
+      }
+    }
+  }
+
+  /**
+   * 切换音质模式
+   * 会重新申请麦克风并重连音频轨道（通话中切换也能生效）
+   */
+  async function setAudioMode(mode: 'voice' | 'music') {
+    if (audioMode.value === mode) return
+    audioMode.value = mode
+
+    if (!localStream) return
+
+    // 释放旧流
+    localStream.getTracks().forEach((t) => t.stop())
+    localStream = null
+
+    try {
+      await ensureMic()
+    } catch (e: any) {
+      errorMessage.value = e.message
+      return
+    }
+
+    // 通话中：替换发送的轨道
+    if (pc && localStream) {
+      const newTrack = localStream.getAudioTracks()[0]
+      const sender = pc.getSenders().find((s) => s.track?.kind === 'audio')
+      if (sender && newTrack) {
+        try {
+          await sender.replaceTrack(newTrack)
+        } catch (e) {
+          // 替换失败：下次通话生效
+        }
       }
     }
   }
@@ -912,6 +961,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     speakerMuted,
     sidetone,
     remoteGainValue,
+    audioMode,
     outputLabel,
     inputLabel,
     errorMessage,
@@ -928,6 +978,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     toggleSpeaker,
     toggleSidetone,
     setRemoteGain,
+    setAudioMode,
     reset,
     markActive,
     clearError,
