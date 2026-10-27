@@ -302,7 +302,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
   /**
    * 切换音质模式
-   * 会重新申请麦克风并重连音频轨道（通话中切换也能生效）
+   * 会重新申请麦克风并重建发送链（通话中切换也能生效）
    */
   async function setAudioMode(mode: 'voice' | 'music') {
     if (audioMode.value === mode) return
@@ -310,26 +310,31 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
     if (!localStream) return
 
-    // 释放旧流
+    // 释放旧流与旧发送链
+    cleanupSendNodes()
     localStream.getTracks().forEach((t) => t.stop())
     localStream = null
 
     try {
       await ensureMic()
+      await ensureAudioContext()
     } catch (e: any) {
       errorMessage.value = e.message
       return
     }
 
-    // 通话中：替换发送的轨道
+    // 通话中：用新的处理流替换发送轨道
     if (pc && localStream) {
-      const newTrack = localStream.getAudioTracks()[0]
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'audio')
-      if (sender && newTrack) {
-        try {
-          await sender.replaceTrack(newTrack)
-        } catch (e) {
-          // 替换失败：下次通话生效
+      const processed = createProcessedStream()
+      if (processed) {
+        const newTrack = processed.getAudioTracks()[0]
+        const sender = pc.getSenders().find((s) => s.track?.kind === 'audio')
+        if (sender && newTrack) {
+          try {
+            await sender.replaceTrack(newTrack)
+          } catch (e) {
+            // 替换失败：下次通话生效
+          }
         }
       }
     }
@@ -522,6 +527,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     errorMessage.value = ''
     try {
       await ensureMic()
+      await ensureAudioContext()
     } catch (e: any) {
       errorMessage.value = e.message
       return
@@ -550,6 +556,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     state.value = 'connecting'
     useWebSocketStore().voiceAccept()
     // 被叫先建好 peer，等主叫的 offer
+    await ensureAudioContext()
     pc = createPeer()
     addLocalTracks(pc!)
     void applyHighQualityAudio()
@@ -567,43 +574,51 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     try {
       const src = audioCtx.createMediaStreamSource(localStream)
 
-      // 高通：切掉 80Hz 以下（空调声、脚步、桌面震动）
+      // 高通：切掉 75Hz 以下（空调声、脚步、桌面震动、呼吸低频）
       const hp = audioCtx.createBiquadFilter()
       hp.type = 'highpass'
-      hp.frequency.value = 80
+      hp.frequency.value = 75
       hp.Q.value = 0.7
 
-      // 人声清晰度：2.5kHz 轻微提升
+      // 低频浑浊：300Hz 附近轻微衰减，让人声更通透
+      const mud = audioCtx.createBiquadFilter()
+      mud.type = 'peaking'
+      mud.frequency.value = 300
+      mud.Q.value = 1.0
+      mud.gain.value = -2
+
+      // 人声清晰度：2.5kHz 提升，语音辨识度的核心频段
       const presence = audioCtx.createBiquadFilter()
       presence.type = 'peaking'
       presence.frequency.value = 2500
       presence.Q.value = 1.2
       presence.gain.value = 3
 
-      // 去齿音：6kHz 以上轻微衰减，防止 s/sh 刺耳
+      // 去齿音：7kHz 以上轻微衰减，防止 s/sh 刺耳
       const deEsser = audioCtx.createBiquadFilter()
       deEsser.type = 'highshelf'
-      deEsser.frequency.value = 6500
+      deEsser.frequency.value = 7000
       deEsser.gain.value = -2
 
-      // 压缩：把忽大忽小的音量拉平，对方听感更稳定
+      // 压缩：温和压缩（唱歌时需要保留动态，不能压太狠）
       const comp = audioCtx.createDynamicsCompressor()
-      comp.threshold.value = -24
-      comp.knee.value = 12
-      comp.ratio.value = 4
-      comp.attack.value = 0.005
-      comp.release.value = 0.15
+      comp.threshold.value = -20
+      comp.knee.value = 15
+      comp.ratio.value = 3
+      comp.attack.value = 0.008
+      comp.release.value = 0.2
 
       // 输出到 WebRTC 用的流
       const dest = audioCtx.createMediaStreamDestination()
       src.connect(hp)
-      hp.connect(presence)
+      hp.connect(mud)
+      mud.connect(presence)
       presence.connect(deEsser)
       deEsser.connect(comp)
       comp.connect(dest)
 
       // 保存节点引用以便清理
-      sendNodes = [hp, presence, deEsser, comp, dest]
+      sendNodes = [hp, mud, presence, deEsser, comp, dest]
 
       return dest.stream
     } catch (e) {
@@ -633,6 +648,27 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
+  /**
+   * 确保 AudioContext 已创建并处于 running 状态
+   * 发送端处理链依赖它，必须在建连之前就准备好
+   */
+  async function ensureAudioContext(): Promise<AudioContext | null> {
+    try {
+      if (!audioCtx) {
+        const Ctx = window.AudioContext || (window as any).webkitAudioContext
+        if (!Ctx) return null
+        audioCtx = new Ctx()
+      }
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume()
+      }
+      return audioCtx
+    } catch (e) {
+      return null
+    }
+  }
+
+  /** 被叫：拒接 */
   function declineCall() {
     if (state.value !== 'ringing') return
     useWebSocketStore().voiceDecline()
@@ -801,6 +837,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       peerNickname.value = data.from_nickname
       state.value = 'ringing'
       errorMessage.value = ''
+      // 提前准备 AudioContext，接听后立即可用
+      void ensureAudioContext()
       playRingtone(true)
       // 本地兜底：35 秒未处理自动收起
       ringTimeoutTimer = setTimeout(() => {
@@ -819,6 +857,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       peerNickname.value = data.by_nickname || peerNickname.value
       state.value = 'connecting'
       try {
+        await ensureAudioContext()
         pc = createPeer()
         addLocalTracks(pc!)
         void applyHighQualityAudio()
