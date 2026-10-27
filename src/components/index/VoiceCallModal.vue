@@ -45,113 +45,128 @@ const durationText = computed(() => {
 
 const statusText = computed(() => {
   switch (call.state) {
-    case 'calling': return '正在呼叫…'
+    case 'calling': return '正在呼叫'
     case 'ringing': return '邀请你语音通话'
-    case 'connecting': return '正在建立连接…'
+    case 'connecting': return '正在建立连接'
     case 'active': return durationText.value
     default: return ''
   }
 })
 
 const avatarText = computed(() => (call.peerNickname || '?').slice(0, 1))
+
+const isIncoming = computed(() => call.state === 'ringing')
+const inSessionControls = computed(() => call.state === 'active' || call.state === 'connecting')
 </script>
 
 <template>
   <Teleport to="body">
-    <!-- 通话结束后短暂的提示条（弹窗已关闭时显示） -->
-    <Transition name="call-fade">
-      <div v-if="!call.isBusy && call.errorMessage" class="voice-call-toast">
+    <!-- 通话结束后的短暂提示 -->
+    <Transition name="vc-fade">
+      <div v-if="!call.isBusy && call.errorMessage" class="vc-toast">
         {{ call.errorMessage }}
       </div>
     </Transition>
 
-    <Transition name="call-fade">
-      <div v-if="call.isBusy" class="voice-call-mask">
-        <div class="voice-call-card" :class="{ 'is-active': call.state === 'active' }">
-          <!-- 头像 -->
-          <div class="voice-call-avatar" :class="{ 'is-speaking': call.state === 'active' && !call.muted }">
-            {{ avatarText }}
+    <Transition name="vc-fade">
+      <div v-if="call.isBusy" class="vc-mask">
+        <div class="vc-card">
+          <!-- 头像：通话中显示呼吸圈 -->
+          <div class="vc-avatar-wrap">
+            <div class="vc-avatar" :class="{ 'vc-avatar--live': call.state === 'active' }">
+              {{ avatarText }}
+            </div>
           </div>
 
-          <div class="voice-call-name">{{ call.peerNickname || '未知用户' }}</div>
-          <div class="voice-call-status" :class="{ 'is-active': call.state === 'active' }">
+          <!-- 姓名 + 状态 -->
+          <div class="vc-name">{{ call.peerNickname || '未知用户' }}</div>
+          <div class="vc-status" :class="{ 'vc-status--live': call.state === 'active' }">
             {{ statusText }}
           </div>
 
-          <!-- 设备信息（通话中显示） -->
-          <div v-if="call.state === 'active'" class="voice-call-devices">
-            <span title="麦克风">{{ call.inputLabel || '默认麦克风' }}</span>
-            <span class="dot">·</span>
-            <span title="扬声器">{{ call.outputLabel || '系统默认输出' }}</span>
+          <!-- 设备信息（仅通话中） -->
+          <div v-if="call.state === 'active' && call.outputLabel" class="vc-devices">
+            {{ call.inputLabel || '默认麦克风' }} · {{ call.outputLabel }}
           </div>
 
-          <div v-if="call.errorMessage" class="voice-call-error">{{ call.errorMessage }}</div>
-
           <!-- 操作区 -->
-          <div class="voice-call-actions">
-            <!-- 被叫：接听 / 拒接 -->
-            <template v-if="call.state === 'ringing'">
-              <button class="call-btn call-btn--decline" @click="call.declineCall()">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M23 1L1 23M17.5 10.5a11 11 0 00-11 0" stroke-linecap="round" />
-                </svg>
-                <span class="call-btn__label">拒接</span>
-              </button>
-              <button class="call-btn call-btn--accept" @click="call.acceptCall()">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z" />
-                </svg>
-                <span class="call-btn__label">接听</span>
-              </button>
-            </template>
-
-            <!-- 呼叫中 / 连接中 / 通话中 -->
-            <template v-else>
-              <!-- 静音麦克风 -->
-              <button
-                v-if="call.state === 'active' || call.state === 'connecting'"
-                class="call-btn call-btn--ghost"
-                :class="{ 'is-on': call.muted }"
-                :title="call.muted ? '取消静音' : '静音'"
-                @click="call.toggleMute()"
-              >
-                <svg v-if="!call.muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z" />
-                  <path d="M19 10v2a7 7 0 01-14 0v-2M12 19v4M8 23h8" stroke-linecap="round" />
-                </svg>
-                <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M1 1l22 22" stroke-linecap="round" />
-                  <path d="M9 9v3a3 3 0 005.12 2.12M15 9.34V4a3 3 0 00-5.94-.6" />
-                  <path d="M17 16.95A7 7 0 015 12v-2m14 0v2a7 7 0 01-.11 1.23M12 19v4M8 23h8" stroke-linecap="round" />
-                </svg>
-                <span class="call-btn__label">{{ call.muted ? '已静音' : '静音' }}</span>
-              </button>
-
-              <!-- 扬声器 / 听筒 / 耳机 切换 -->
-              <button
-                v-if="call.state === 'active'"
-                class="call-btn call-btn--ghost"
-                :class="{ 'is-on': call.speakerMuted }"
-                :title="call.speakerMuted ? '切回扬声器' : '切到听筒'"
-                @click="call.toggleSpeaker()"
-              >
-                <svg v-if="!call.speakerMuted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M11 5L6 9H2v6h4l5 4V5z" />
-                  <path d="M19.07 4.93a10 10 0 010 14.14M15.54 8.46a5 5 0 010 7.07" stroke-linecap="round" />
-                </svg>
-                <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M11 5L6 9H2v6h4l5 4V5z" />
-                  <path d="M23 9l-6 6M17 9l6 6" stroke-linecap="round" />
-                </svg>
-                <span class="call-btn__label">{{ call.speakerMuted ? '已切听筒' : '扬声器' }}</span>
-              </button>
-
-              <!-- 挂断 -->
-              <button class="call-btn call-btn--hangup" @click="call.endCall()">
+          <div class="vc-actions" :class="{ 'vc-actions--incoming': isIncoming }">
+            <!-- 来电：接听 / 拒接 -->
+            <template v-if="isIncoming">
+              <button class="vc-btn vc-btn--danger" @click="call.declineCall()">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z" transform="rotate(135 12 12)" />
                 </svg>
-                <span class="call-btn__label">挂断</span>
+                <span>拒接</span>
+              </button>
+              <button class="vc-btn vc-btn--success" @click="call.acceptCall()">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z" />
+                </svg>
+                <span>接听</span>
+              </button>
+            </template>
+
+            <!-- 通话中 -->
+            <template v-else>
+              <!-- 静音 -->
+              <button
+                v-if="inSessionControls"
+                class="vc-btn vc-btn--ghost"
+                :class="{ 'vc-btn--active': call.muted }"
+                @click="call.toggleMute()"
+              >
+                <svg v-if="!call.muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/>
+                  <path d="M19 10v2a7 7 0 01-14 0v-2M12 19v4M8 23h8" stroke-linecap="round"/>
+                </svg>
+                <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M1 1l22 22" stroke-linecap="round"/>
+                  <path d="M9 9v3a3 3 0 005.12 2.12M15 9.34V4a3 3 0 00-5.94-.6"/>
+                  <path d="M17 16.95A7 7 0 015 12v-2m14 0v2a7 7 0 01-.11 1.23M12 19v4M8 23h8" stroke-linecap="round"/>
+                </svg>
+                <span>{{ call.muted ? '已闭麦' : '闭麦' }}</span>
+              </button>
+
+              <!-- 扬声器 / 听筒 -->
+              <button
+                v-if="call.state === 'active'"
+                class="vc-btn vc-btn--ghost"
+                :class="{ 'vc-btn--active': call.speakerMuted }"
+                @click="call.toggleSpeaker()"
+              >
+                <svg v-if="!call.speakerMuted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M11 5L6 9H2v6h4l5 4V5z"/>
+                  <path d="M19.07 4.93a10 10 0 010 14.14M15.54 8.46a5 5 0 010 7.07" stroke-linecap="round"/>
+                </svg>
+                <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M11 5L6 9H2v6h4l5 4V5z"/>
+                  <path d="M23 9l-6 6M17 9l6 6" stroke-linecap="round"/>
+                </svg>
+                <span>{{ call.speakerMuted ? '已切听筒' : '扬声器' }}</span>
+              </button>
+
+              <!-- 耳返（建议戴耳机） -->
+              <button
+                v-if="call.state === 'active'"
+                class="vc-btn vc-btn--ghost"
+                :class="{ 'vc-btn--active': call.sidetone }"
+                title="耳返：听到自己的声音，建议戴耳机使用"
+                @click="call.toggleSidetone()"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M3 18v-6a9 9 0 0118 0v6"/>
+                  <path d="M21 19a2 2 0 01-2 2h-1a2 2 0 01-2-2v-3a2 2 0 012-2h3v5zM3 19a2 2 0 002 2h1a2 2 0 002-2v-3a2 2 0 00-2-2H3v5z"/>
+                </svg>
+                <span>{{ call.sidetone ? '耳返开' : '耳返' }}</span>
+              </button>
+
+              <!-- 挂断 -->
+              <button class="vc-btn vc-btn--danger" @click="call.endCall()">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z" transform="rotate(135 12 12)" />
+                </svg>
+                <span>挂断</span>
               </button>
             </template>
           </div>
@@ -162,201 +177,256 @@ const avatarText = computed(() => (call.peerNickname || '?').slice(0, 1))
 </template>
 
 <style scoped lang="scss">
-.voice-call-mask {
+@import '@/styles/variables.scss';
+
+// ==================== 遮罩与卡片 ====================
+.vc-mask {
   position: fixed;
   inset: 0;
-  z-index: 3000;
+  z-index: $z-index-modal;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.6);
-  backdrop-filter: blur(8px);
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(6px);
 }
 
-.voice-call-toast {
-  position: fixed;
-  left: 50%;
-  bottom: 84px;
-  transform: translateX(-50%);
-  z-index: 3001;
-  padding: 10px 18px;
-  border-radius: 10px;
-  background: rgba(30, 30, 34, 0.94);
-  color: rgba(255, 255, 255, 0.9);
-  font-size: 13px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
-  pointer-events: none;
-}
-
-.voice-call-card {
+.vc-card {
   width: 320px;
-  padding: 36px 28px 28px;
-  border-radius: 24px;
-  background: linear-gradient(180deg, rgba(38, 38, 44, 0.98), rgba(24, 24, 28, 0.98));
-  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.55);
+  padding: $spacing-xl $spacing-lg $spacing-lg;
+  border-radius: $border-radius-xl;
+  background: $bg-color-elevated;
+  border: 1px solid $border-base;
+  box-shadow: $box-shadow-xl;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.06);
 }
 
-.voice-call-avatar {
-  width: 84px;
-  height: 84px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, #5b7cfa, #8f6bf5);
+// ==================== 头像 ====================
+.vc-avatar-wrap {
+  margin-bottom: $spacing-md;
+}
+
+.vc-avatar {
+  width: 80px;
+  height: 80px;
+  border-radius: $border-radius-round;
+  background: $primary-color;
   color: #fff;
-  font-size: 34px;
-  font-weight: 600;
+  font-size: $font-size-2xl;
+  font-weight: $font-weight-semibold;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 14px;
   position: relative;
-
-  &.is-speaking::after {
-    content: '';
-    position: absolute;
-    inset: -6px;
-    border-radius: 50%;
-    border: 2px solid rgba(91, 124, 250, 0.5);
-    animation: pulse 1.8s ease-out infinite;
-  }
 }
 
-@keyframes pulse {
+// 通话中呼吸圈
+.vc-avatar--live::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  border-radius: $border-radius-round;
+  border: 2px solid rgba($primary-color, 0.4);
+  animation: vc-pulse 1.8s ease-out infinite;
+}
+
+@keyframes vc-pulse {
   0% { transform: scale(1); opacity: 0.8; }
-  100% { transform: scale(1.18); opacity: 0; }
+  100% { transform: scale(1.2); opacity: 0; }
 }
 
-.voice-call-name {
-  font-size: 18px;
-  font-weight: 600;
-  color: #fff;
+// ==================== 文字 ====================
+.vc-name {
+  font-size: $font-size-lg;
+  font-weight: $font-weight-semibold;
+  color: $text-primary;
 }
 
-.voice-call-status {
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.6);
+.vc-status {
+  margin-top: $spacing-xs;
+  font-size: $font-size-sm;
+  color: $text-tertiary;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.3px;
-
-  &.is-active {
-    color: #4ade80;
-    font-weight: 500;
-  }
 }
 
-.voice-call-devices {
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.32);
-  margin-top: 2px;
+// 通话中状态变绿
+.vc-status--live {
+  color: $success-color;
+  font-weight: $font-weight-medium;
+}
+
+.vc-devices {
+  margin-top: $spacing-xs;
+  font-size: $font-size-xs;
+  color: $text-placeholder;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-
-  .dot {
-    margin: 0 4px;
-  }
 }
 
-.voice-call-error {
-  font-size: 12px;
-  color: #f87171;
-  text-align: center;
-  margin-top: 8px;
-  padding: 6px 12px;
-  background: rgba(248, 113, 113, 0.1);
-  border-radius: 8px;
-}
-
-.voice-call-actions {
+// ==================== 操作按钮 ====================
+.vc-actions {
   display: flex;
-  gap: 32px;
-  margin-top: 30px;
+  gap: $spacing-md;
+  margin-top: $spacing-lg;
   align-items: flex-start;
 }
 
-.call-btn {
-  min-width: 64px;
+.vc-btn {
+  min-width: 60px;
   border: none;
   background: transparent;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: $spacing-xs;
   padding: 0;
-  transition: transform 0.15s ease;
+  transition: transform $transition-fast;
 
   &:active {
     transform: scale(0.94);
   }
 
   svg {
-    width: 56px;
-    height: 56px;
-    padding: 16px;
-    border-radius: 50%;
+    width: 54px;
+    height: 54px;
+    padding: 15px;
+    border-radius: $border-radius-round;
     box-sizing: border-box;
     color: #fff;
   }
 
-  &__label {
-    font-size: 11px;
-    color: rgba(255, 255, 255, 0.7);
+  span {
+    font-size: $font-size-xs;
+    color: $text-secondary;
     white-space: nowrap;
   }
 
-  &--decline svg {
-    background: #ef4444;
+  // 挂断 / 拒接
+  &--danger svg {
+    background: $danger-color;
   }
 
-  &--accept svg {
-    background: #22c55e;
+  // 接听
+  &--success svg {
+    background: $success-color;
   }
 
-  &--hangup svg {
-    background: #ef4444;
-  }
-
+  // 中性操作
   &--ghost svg {
-    background: rgba(255, 255, 255, 0.12);
+    background: $bg-color-page;
+    color: $text-secondary;
+    border: 1px solid $border-base;
   }
 
-  &--ghost.is-on svg {
-    background: rgba(255, 255, 255, 0.85);
-    color: #1a1a1e;
+  // 激活态（已闭麦 / 耳返开）
+  &--active svg {
+    background: $primary-color;
+    color: #fff;
+    border-color: $primary-color;
+  }
+
+  &--active span {
+    color: $primary-color;
+    font-weight: $font-weight-medium;
   }
 }
 
-.call-fade-enter-active,
-.call-fade-leave-active {
-  transition: opacity 0.22s ease;
+// ==================== Toast ====================
+.vc-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 96px;
+  transform: translateX(-50%);
+  z-index: $z-index-modal;
+  padding: 10px 18px;
+  border-radius: $border-radius-base;
+  background: $bg-color-elevated;
+  border: 1px solid $border-base;
+  box-shadow: $box-shadow-lg;
+  color: $text-regular;
+  font-size: $font-size-sm;
+  pointer-events: none;
 }
 
-.call-fade-enter-from,
-.call-fade-leave-to {
+// ==================== 过渡 ====================
+.vc-fade-enter-active,
+.vc-fade-leave-active {
+  transition: opacity $transition-base;
+}
+
+.vc-fade-enter-from,
+.vc-fade-leave-to {
   opacity: 0;
 }
 
-// 窄屏适配
+// ==================== 深色模式 ====================
+:global(.dark-mode) {
+  .vc-mask {
+    background: rgba(0, 0, 0, 0.65);
+  }
+
+  .vc-card {
+    background: $bg-color-elevated-dark;
+    border-color: $border-base-dark;
+    box-shadow: $box-shadow-lg-dark;
+  }
+
+  .vc-name {
+    color: $text-primary-dark;
+  }
+
+  .vc-status {
+    color: $text-tertiary-dark;
+  }
+
+  .vc-devices {
+    color: $text-placeholder-dark;
+  }
+
+  .vc-btn {
+    span {
+      color: $text-secondary-dark;
+    }
+
+    &--ghost svg {
+      background: $bg-color-page-dark;
+      color: $text-secondary-dark;
+      border-color: $border-base-dark;
+    }
+  }
+
+  .vc-toast {
+    background: $bg-color-elevated-dark;
+    border-color: $border-base-dark;
+    color: $text-regular-dark;
+  }
+}
+
+// ==================== 窄屏 ====================
 @media (max-width: 480px) {
-  .voice-call-card {
+  .vc-card {
     width: calc(100vw - 48px);
     max-width: 320px;
   }
 
-  .voice-call-actions {
-    gap: 20px;
+  .vc-actions {
+    gap: $spacing-sm;
   }
 
-  .call-btn svg {
-    width: 52px;
-    height: 52px;
-    padding: 15px;
+  .vc-btn {
+    min-width: 52px;
+
+    svg {
+      width: 48px;
+      height: 48px;
+      padding: 13px;
+    }
   }
 }
 </style>

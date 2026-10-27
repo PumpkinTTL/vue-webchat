@@ -12,12 +12,12 @@
 
     <!-- 普通消息 -->
     <template v-else>
-      <!-- 头像 -->
+      <!-- 头像（他人消息可点击呼叫） -->
       <div class="msg-avatar-wrapper">
         <!-- 头像框（装饰图 + 流光）：按要求暂时隐藏，恢复时取消注释即可 -->
         <!-- <div class="avatar-glow"></div>
         <img src="@/assets/icons/header_icon.png" alt="frame" class="avatar-frame"> -->
-        <div class="msg-avatar">
+        <div class="msg-avatar" :class="{ 'msg-avatar--clickable': canCall }" :title="canCall ? '点击语音通话' : undefined" @click="handleVoiceCall">
           <img v-if="avatarUrl" :src="avatarUrl" :alt="senderName">
           <span v-else class="avatar-char">{{ avatarChar }}</span>
         </div>
@@ -734,6 +734,8 @@ const handleVoiceCall = () => {
   if (!sender?.id) return
   emit('voiceCall', { userId: Number(sender.id), nickname: sender.nickname || '用户' })
 }
+
+// ==================== 样式补充 ====================
 // 编辑消息
 const handleEdit = () => {
   popoverVisible.value = false
@@ -950,6 +952,17 @@ defineExpose({
   justify-content: center;
   overflow: hidden;
   position: relative;
+
+  // 他人消息：可点击发起通话
+  &--clickable {
+    cursor: pointer;
+    transition: transform $transition-fast, box-shadow $transition-fast;
+
+    &:hover {
+      transform: scale(1.08);
+      box-shadow: 0 0 0 2px rgba($success-color, 0.5);
+    }
+  }
   z-index: 1;
   // 层次感：外扩 2px 底色描边（对齐列表背景，形成"留白"）+ 1px hairline 外环 + 极轻投影
   // 用 box-shadow 实现，不改变头像尺寸，内容不被裁切

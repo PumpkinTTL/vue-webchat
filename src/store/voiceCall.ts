@@ -39,6 +39,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   const muted = ref(false)
   /** 扬声器静音（把远端音量调 0） */
   const speakerMuted = ref(false)
+  /** 耳返（监听自己的麦克风，建议戴耳机使用，外放会啸叫） */
+  const sidetone = ref(false)
   /** 当前使用的输出设备名（用于 UI 提示） */
   const outputLabel = ref<string>('')
   /** 当前使用的麦克风设备名 */
@@ -52,6 +54,9 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let audioCtx: AudioContext | null = null
   let remoteSource: MediaStreamAudioSourceNode | null = null
   let remoteGain: GainNode | null = null
+  /** 耳返链路：本地麦克风 → sidetoneGain → 输出 */
+  let sidetoneSource: MediaStreamAudioSourceNode | null = null
+  let sidetoneGain: GainNode | null = null
   let ringTimeoutTimer: ReturnType<typeof setTimeout> | null = null
   let connectWatchdog: ReturnType<typeof setTimeout> | null = null
   let bound = false
@@ -84,15 +89,21 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       localStream.getTracks().forEach((t) => t.stop())
       localStream = null
     }
-    // 清理 Web Audio 链路
+    // 清理 Web Audio 链路（含耳返）
     try {
       remoteSource?.disconnect()
     } catch (e) {}
     try {
       remoteGain?.disconnect()
     } catch (e) {}
+    try {
+      sidetoneSource?.disconnect()
+      sidetoneGain?.disconnect()
+    } catch (e) {}
     remoteSource = null
     remoteGain = null
+    sidetoneSource = null
+    sidetoneGain = null
     if (audioCtx) {
       try {
         audioCtx.close()
@@ -127,6 +138,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     startedAt.value = null
     muted.value = false
     speakerMuted.value = false
+    sidetone.value = false
     outputLabel.value = ''
     inputLabel.value = ''
   }
@@ -531,12 +543,49 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
+  /**
+   * 耳返开关：把本地麦克风回放给自己
+   * 注意：不戴耳机时会产生啸叫（麦克风拾到扬声器输出），建议仅耳机场景使用
+   */
+  async function toggleSidetone() {
+    sidetone.value = !sidetone.value
+
+    if (sidetone.value) {
+      if (!audioCtx) {
+        const Ctx = window.AudioContext || (window as any).webkitAudioContext
+        if (!Ctx) {
+          sidetone.value = false
+          return
+        }
+        audioCtx = new Ctx()
+      }
+      if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {})
+      if (!localStream) return
+      try {
+        sidetoneSource?.disconnect()
+      } catch (e) {}
+      sidetoneSource = audioCtx.createMediaStreamSource(localStream)
+      sidetoneGain = audioCtx.createGain()
+      sidetoneGain.gain.value = 0.35
+      sidetoneSource.connect(sidetoneGain)
+      sidetoneGain.connect(audioCtx.destination)
+    } else {
+      try {
+        sidetoneSource?.disconnect()
+        sidetoneGain?.disconnect()
+      } catch (e) {}
+      sidetoneSource = null
+      sidetoneGain = null
+    }
+  }
+
   /** 标记通话为 active（供 UI 兜底调用） */
   function markActive() {
     // Safari 等浏览器要求音频上下文在用户手势后恢复
     if (audioCtx && audioCtx.state === 'suspended') {
       audioCtx.resume().catch(() => {})
-    }    if (state.value === 'connecting' || state.value === 'calling') {
+    }
+    if (state.value === 'connecting' || state.value === 'calling') {
       if (connectWatchdog) {
         clearTimeout(connectWatchdog)
         connectWatchdog = null
@@ -722,6 +771,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     startedAt,
     muted,
     speakerMuted,
+    sidetone,
     outputLabel,
     inputLabel,
     errorMessage,
@@ -736,6 +786,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     endCall,
     toggleMute,
     toggleSpeaker,
+    toggleSidetone,
     reset,
     markActive,
     clearError,

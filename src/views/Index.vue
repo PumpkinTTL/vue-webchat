@@ -25,8 +25,7 @@
           :is-private-room="currentRoom?.isPrivate || false" :typing-users="typingUsers"
           :is-locked="currentRoom?.lock === 1" :intimacy-info="intimacyStore.currentIntimacy"
           :show-floating-hearts="showFloatingHearts" :hearts-animation-key="heartsAnimationKey"
-          :callable-users="callableUsers"
-          @toggle-intimacy-panel="handleToggleIntimacyPanel" @voice-call="handleVoiceCall" />
+          @toggle-intimacy-panel="handleToggleIntimacyPanel" />
         
         <!-- 亲密度面板 -->
         <IntimacyPanel :visible="showIntimacyPanel" :intimacy-info="intimacyStore.currentIntimacy"
@@ -285,12 +284,6 @@ const intimacyPartner = computed(() => {
 const wsConnected = computed(() => wsStore.isConnected)
 
 // 可呼叫的在线用户（排除自己）
-const callableUsers = computed(() => {
-  const me = userStore.userInfo?.id
-  return (wsStore.onlineUsers || [])
-    .filter((u: any) => Number(u.user_id) !== Number(me))
-    .map((u: any) => ({ userId: Number(u.user_id), nickname: u.nickname || '用户' }))
-})
 // 正在输入的用户列表
 const typingUsers = computed(() => wsStore.typingUserList)
 

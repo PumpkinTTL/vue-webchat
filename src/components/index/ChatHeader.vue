@@ -44,14 +44,6 @@
               <div class="online-dot"></div>
               <span>{{ totalUsers }}人 / {{ onlineUsers }}在线</span>
             </div>
-
-            <!-- 语音通话入口 -->
-            <button v-if="callableUsers.length > 0" class="badge badge-call" @click="openCallPicker">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z" />
-              </svg>
-              <span>通话</span>
-            </button>
             
             <!-- 连接状态 -->
             <div class="badge badge-connection" :class="{ 'ws-connected': wsConnected }">
@@ -140,7 +132,6 @@ interface Props {
   intimacyInfo?: IntimacyInfo | null
   showFloatingHearts?: boolean
   heartsAnimationKey?: number
-  callableUsers?: Array<{ userId: number; nickname: string }>
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -152,32 +143,12 @@ const props = withDefaults(defineProps<Props>(), {
   isLocked: false,
   intimacyInfo: null,
   showFloatingHearts: false,
-  heartsAnimationKey: 0,
-  callableUsers: () => []
+  heartsAnimationKey: 0
 })
 
-const emit = defineEmits<{
+defineEmits<{
   'toggle-intimacy-panel': []
-  'voice-call': [{ userId: number; nickname: string }]
 }>()
-
-// 打开通话对象选择
-const openCallPicker = () => {
-  const users = props.callableUsers
-  if (users.length === 0) return
-  if (users.length === 1) {
-    emit('voice-call', users[0])
-    return
-  }
-  // 多个在线用户时，用系统弹窗让用户选（最简实现）
-  const names = users.map((u, i) => `${i + 1}. ${u.nickname}`).join('\n')
-  const input = window.prompt(`选择通话对象（输入序号）：\n${names}`)
-  if (!input) return
-  const idx = parseInt(input, 10) - 1
-  if (idx >= 0 && idx < users.length) {
-    emit('voice-call', users[idx])
-  }
-}
 
 // 计算正在输入的文本
 const typingText = computed(() => {
@@ -520,50 +491,6 @@ const isPrivateBadgeLit = computed(() => {
     background: rgba($success-color, 0.2);
     border-color: rgba($success-color, 0.4);
   }
-}
-
-// 语音通话入口按钮
-.badge-call {
-  background: rgba($primary-color, 0.1);
-  color: $primary-color;
-  border: 1px solid rgba($primary-color, 0.25);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-family: inherit;
-  padding: 2px 8px;
-  border-radius: 999px;
-  transition: all 0.2s ease;
-
-  svg {
-    width: 13px;
-    height: 13px;
-  }
-
-  &:hover {
-    background: rgba($primary-color, 0.18);
-    border-color: rgba($primary-color, 0.45);
-    transform: translateY(-1px);
-  }
-
-  &:active {
-    transform: translateY(0);
-  }
-}
-
-:global(.dark-mode) .badge-call {
-  background: rgba($primary-color, 0.16);
-  border-color: rgba($primary-color, 0.35);
-
-  &:hover {
-    background: rgba($primary-color, 0.26);
-  }
-}
-
-// 深色模式 - 正在输入提示
-:global(.dark-mode) .typing-indicator {
-  background: rgba($primary-color, 0.15);
 }
 
 // 私密房间徽章
