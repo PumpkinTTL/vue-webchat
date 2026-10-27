@@ -194,6 +194,10 @@ export interface VoiceEndedResponse {
   by_user_id?: number
   by_nickname?: string
   reason?: string
+  /** 通话时长（秒），仅主动挂断且曾接通时有值 */
+  duration?: number
+  /** 挂断时是否处于通话中（false 表示还在呼叫/响铃阶段就被挂断） */
+  was_active?: boolean
 }
 
 export interface VoiceTimeoutResponse {
