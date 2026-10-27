@@ -89,6 +89,25 @@ const inSessionControls = computed(() => call.state === 'active' || call.state =
             {{ call.inputLabel || '默认麦克风' }} · {{ call.outputLabel }}
           </div>
 
+          <!-- 音量增益调节（仅通话中） -->
+          <div v-if="call.state === 'active'" class="vc-gain">
+            <svg class="vc-gain__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M11 5L6 9H2v6h4l5 4V5z" />
+              <path d="M15.54 8.46a5 5 0 010 7.07" stroke-linecap="round" />
+            </svg>
+            <input
+              class="vc-gain__slider"
+              type="range"
+              min="0.5"
+              max="3"
+              step="0.1"
+              :value="call.remoteGainValue"
+              :disabled="call.speakerMuted"
+              @input="call.setRemoteGain(Number(($event.target as HTMLInputElement).value))"
+            />
+            <span class="vc-gain__value">{{ call.remoteGainValue.toFixed(1) }}x</span>
+          </div>
+
           <!-- 操作区 -->
           <div class="vc-actions" :class="{ 'vc-actions--incoming': isIncoming }">
             <!-- 来电：接听 / 拒接 -->
@@ -268,9 +287,85 @@ const inSessionControls = computed(() => call.state === 'active' || call.state =
   white-space: nowrap;
 }
 
-// ==================== 操作按钮 ====================
-.vc-actions {
+// ==================== 音量增益 ====================
+.vc-gain {
+  width: 100%;
+  margin-top: $spacing-md;
   display: flex;
+  align-items: center;
+  gap: $spacing-sm;
+}
+
+.vc-gain__icon {
+  width: 15px;
+  height: 15px;
+  color: $text-tertiary;
+  flex-shrink: 0;
+}
+
+.vc-gain__slider {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: $border-base;
+  appearance: none;
+  outline: none;
+  cursor: pointer;
+
+  &::-webkit-slider-thumb {
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: $border-radius-round;
+    background: $primary-color;
+    cursor: pointer;
+    transition: transform $transition-fast;
+
+    &:hover {
+      transform: scale(1.15);
+    }
+  }
+
+  &::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border: none;
+    border-radius: $border-radius-round;
+    background: $primary-color;
+    cursor: pointer;
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+}
+
+.vc-gain__value {
+  font-size: $font-size-xs;
+  color: $text-tertiary;
+  font-variant-numeric: tabular-nums;
+  min-width: 32px;
+  text-align: right;
+}
+
+// 深色模式下增益控件
+:global(.dark-mode) {
+  .vc-gain__icon {
+    color: $text-tertiary-dark;
+  }
+
+  .vc-gain__slider {
+    background: $border-base-dark;
+  }
+
+  .vc-gain__value {
+    color: $text-tertiary-dark;
+  }
+}
+
+// ==================== 操作按钮 ====================
+.vc-actions {  display: flex;
   gap: $spacing-md;
   margin-top: $spacing-lg;
   align-items: flex-start;

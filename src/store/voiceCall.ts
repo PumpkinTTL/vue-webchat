@@ -46,6 +46,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   /** 当前使用的麦克风设备名 */
   const inputLabel = ref<string>('')
   const errorMessage = ref<string>('')
+  /** 远端增益倍数（1.0 = 原始，最高 3.0） */
+  const remoteGainValue = ref(1)
 
   let pc: RTCPeerConnection | null = null
   let localStream: MediaStream | null = null
@@ -54,6 +56,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let audioCtx: AudioContext | null = null
   let remoteSource: MediaStreamAudioSourceNode | null = null
   let remoteGain: GainNode | null = null
+  /** 限幅器：增益放大后防削波 */
+  let remoteLimiter: DynamicsCompressorNode | null = null
   /** 耳返链路：本地麦克风 → sidetoneGain → 输出 */
   let sidetoneSource: MediaStreamAudioSourceNode | null = null
   let sidetoneGain: GainNode | null = null
@@ -97,11 +101,15 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       remoteGain?.disconnect()
     } catch (e) {}
     try {
+      remoteLimiter?.disconnect()
+    } catch (e) {}
+    try {
       sidetoneSource?.disconnect()
       sidetoneGain?.disconnect()
     } catch (e) {}
     remoteSource = null
     remoteGain = null
+    remoteLimiter = null
     sidetoneSource = null
     sidetoneGain = null
     if (audioCtx) {
@@ -217,9 +225,19 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         } catch (e) {}
         remoteSource = audioCtx.createMediaStreamSource(stream)
         remoteGain = audioCtx.createGain()
-        remoteGain.gain.value = speakerMuted.value ? 0 : 1
+        remoteGain.gain.value = speakerMuted.value ? 0 : remoteGainValue.value
+        // 限幅器：增益放大后抑制峰值，防止爆音失真
+        if (!remoteLimiter) {
+          remoteLimiter = audioCtx.createDynamicsCompressor()
+          remoteLimiter.threshold.value = -6   // 超过 -6dB 开始压缩
+          remoteLimiter.knee.value = 6          // 平滑过渡
+          remoteLimiter.ratio.value = 12        // 强压缩
+          remoteLimiter.attack.value = 0.003    // 快速响应
+          remoteLimiter.release.value = 0.25
+        }
         remoteSource.connect(remoteGain)
-        remoteGain.connect(audioCtx.destination)
+        remoteGain.connect(remoteLimiter)
+        remoteLimiter.connect(audioCtx.destination)
         // 走 Web Audio 后，audio 元素静音避免双声道叠加
         remoteAudioEl.muted = true
       }
@@ -232,21 +250,37 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   }
 
   /** 设置远端音量（同时作用于 audio 元素与 Web Audio） */
+  /**
+   * 设置远端音量/增益
+   * @param v 0 静音；0~1 正常范围；1 以上为增益放大（最高 3 倍）
+   * 说明：增益超过 1 会把小音量放大，适合对方声音太小时；
+   *      但过高会削波失真，用 DynamicsCompressor 兜住峰值
+   */
   function setRemoteVolume(v: number) {
+    const safe = Math.max(0, Math.min(3, v))
     if (remoteAudioEl) {
       try {
-        remoteAudioEl.volume = v
+        // audio 元素的 volume 上限是 1，超过 1 的部分只能靠 gain
+        remoteAudioEl.volume = Math.min(1, safe)
       } catch (e) {
         // iOS Safari 的 volume 只读，忽略
       }
     }
     if (remoteGain && audioCtx) {
-      remoteGain.gain.setValueAtTime(v, audioCtx.currentTime)
+      remoteGain.gain.setValueAtTime(safe, audioCtx.currentTime)
     }
-    // Web Audio 生效时 audio 元素保持静音
+    // Web Audio 生效时 audio 元素保持静音，避免双声道叠加
     if (remoteAudioEl && audioCtx && remoteGain) {
       remoteAudioEl.muted = true
     }
+  }
+
+  /** 设置远端增益倍数（1.0 = 原始音量，最高 3.0） */
+  function setRemoteGain(multiplier: number) {
+    const safe = Math.max(0.5, Math.min(3, multiplier))
+    remoteGainValue.value = safe
+    if (speakerMuted.value) return
+    setRemoteVolume(safe)
   }
 
   /** 当前选中的输出设备 ID（空 = 未指定，走系统默认） */
@@ -790,6 +824,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     muted,
     speakerMuted,
     sidetone,
+    remoteGainValue,
     outputLabel,
     inputLabel,
     errorMessage,
@@ -805,6 +840,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     toggleMute,
     toggleSpeaker,
     toggleSidetone,
+    setRemoteGain,
     reset,
     markActive,
     clearError,
