@@ -50,6 +50,12 @@
                   </svg>
                   <span>复制链接</span>
                 </button>
+                <button v-if="canCall" class="action-item" @click="handleVoiceCall">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z" />
+                  </svg>
+                  <span>语音通话</span>
+                </button>
               </div>
             </template>
             <div class="msg-bubble" :class="bubbleClass">
@@ -493,6 +499,7 @@ const emit = defineEmits<{
   edit: [messageId: string | number, content: string]
   resend: [message: Message]
   sync: [{ src: string; name: string; position: number; playing: boolean; duration: number }]
+  voiceCall: [{ userId: number; nickname: string }]
 }>()
 
 // 来自音频播放器的「一起听」请求，向上转发
@@ -611,6 +618,12 @@ const canEdit = computed(() => {
   return props.message.isOwn && props.message.type === 'text'
 })
 
+// 是否可以发起语音通话（仅对他人消息显示）
+const canCall = computed(() => {
+  const sender = props.message.sender
+  return !props.message.isOwn && !!sender?.id
+})
+
 // 链接相关
 const messageText = computed(() => props.message.text || props.message.content || '')
 const hasLink = computed(() => hasUrl(messageText.value))
@@ -714,6 +727,13 @@ const handleBurn = () => {
   emit('burn', props.message.id)
 }
 
+// 发起语音通话
+const handleVoiceCall = () => {
+  popoverVisible.value = false
+  const sender = props.message.sender
+  if (!sender?.id) return
+  emit('voiceCall', { userId: Number(sender.id), nickname: sender.nickname || '用户' })
+}
 // 编辑消息
 const handleEdit = () => {
   popoverVisible.value = false

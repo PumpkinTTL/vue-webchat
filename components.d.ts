@@ -50,5 +50,6 @@ declare module 'vue' {
     Tabbar: typeof import('./src/components/common/Tabbar.vue')['default']
     UserCard: typeof import('./src/components/index/UserCard.vue')['default']
     VersionLog: typeof import('./src/components/common/VersionLog.vue')['default']
+    VoiceCallModal: typeof import('./src/components/index/VoiceCallModal.vue')['default']
   }
 }

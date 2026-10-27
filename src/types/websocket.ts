@@ -137,6 +137,76 @@ export interface ListenEndMessage {
   type: 'listen_end'
 }
 
+// ==================== 语音通话（客户端发） ====================
+
+export interface VoiceInviteMessage {
+  type: 'voice_invite'
+  target_user_id: number
+}
+
+export interface VoiceAcceptMessage {
+  type: 'voice_accept'
+}
+
+export interface VoiceDeclineMessage {
+  type: 'voice_decline'
+}
+
+export interface VoiceSignalMessage {
+  type: 'voice_signal'
+  /** SDP 或 ICE candidate，服务端不解析，原样转发 */
+  payload: unknown
+}
+
+export interface VoiceEndMessage {
+  type: 'voice_end'
+}
+
+// ==================== 语音通话（服务端推送） ====================
+
+export interface VoiceInvitedResponse {
+  type: 'voice_invited'
+  from_user_id: number
+  from_nickname: string
+  from_avatar?: string
+}
+
+export interface VoiceAcceptedResponse {
+  type: 'voice_accepted'
+  by_user_id: number
+  by_nickname: string
+}
+
+export interface VoiceDeclinedResponse {
+  type: 'voice_declined'
+  by_user_id: number
+  by_nickname: string
+}
+
+export interface VoiceSignalResponse {
+  type: 'voice_signal'
+  from_user_id: number
+  payload: unknown
+}
+
+export interface VoiceEndedResponse {
+  type: 'voice_ended'
+  by_user_id?: number
+  by_nickname?: string
+  reason?: string
+}
+
+export interface VoiceTimeoutResponse {
+  type: 'voice_timeout'
+  caller_id: number
+  caller_nickname: string
+}
+
+export interface VoiceBusyResponse {
+  type: 'voice_busy'
+  msg: string
+}
+
 export type ClientMessage =
   | AuthMessage
   | JoinRoomMessage
@@ -154,6 +224,11 @@ export type ClientMessage =
   | ListenDeclineMessage
   | ListenSyncMessage
   | ListenEndMessage
+  | VoiceInviteMessage
+  | VoiceAcceptMessage
+  | VoiceDeclineMessage
+  | VoiceSignalMessage
+  | VoiceEndMessage
   | PingMessage
 
 // ==================== 服务端推送的消息 ====================
@@ -405,6 +480,19 @@ export type ServerMessage =
   | IntimacyResetResponse
   | PongResponse
   | ErrorResponse
+  | ListenInvitedResponse
+  | ListenStartedResponse
+  | ListenDeclinedResponse
+  | ListenSyncResponse
+  | ListenEndedResponse
+  | ListenStateResponse
+  | VoiceInvitedResponse
+  | VoiceAcceptedResponse
+  | VoiceDeclinedResponse
+  | VoiceSignalResponse
+  | VoiceEndedResponse
+  | VoiceTimeoutResponse
+  | VoiceBusyResponse
 
 // ==================== WebSocket 状态 ====================
 

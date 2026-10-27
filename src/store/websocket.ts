@@ -24,7 +24,14 @@ import type {
   ListenDeclinedResponse,
   ListenSyncResponse,
   ListenEndedResponse,
-  ListenStateResponse
+  ListenStateResponse,
+  VoiceInvitedResponse,
+  VoiceAcceptedResponse,
+  VoiceDeclinedResponse,
+  VoiceSignalResponse,
+  VoiceEndedResponse,
+  VoiceTimeoutResponse,
+  VoiceBusyResponse
 } from '@/types/websocket'
 import { getToken } from '@/utils/storage'
 
@@ -127,6 +134,16 @@ export const useWebSocketStore = defineStore('websocket', () => {
   let onListenSync: ((data: ListenSyncResponse) => void) | null = null
   let onListenEnded: ((data: ListenEndedResponse) => void) | null = null
   let onListenState: ((data: ListenStateResponse) => void) | null = null
+
+  // 语音通话回调
+  let onVoiceInvited: ((data: VoiceInvitedResponse) => void) | null = null
+  let onVoiceAccepted: ((data: VoiceAcceptedResponse) => void) | null = null
+  let onVoiceDeclined: ((data: VoiceDeclinedResponse) => void) | null = null
+  let onVoiceSignal: ((data: VoiceSignalResponse) => void) | null = null
+  let onVoiceEnded: ((data: VoiceEndedResponse) => void) | null = null
+  let onVoiceTimeout: ((data: VoiceTimeoutResponse) => void) | null = null
+  let onVoiceBusy: ((data: VoiceBusyResponse) => void) | null = null
+  let onVoiceError: ((msg: string) => void) | null = null
 
   // ==================== 核心方法 ====================
 
@@ -522,6 +539,24 @@ export const useWebSocketStore = defineStore('websocket', () => {
     return send({ type: 'listen_end' })
   }
 
+  // ==================== 语音通话：发送 ====================
+
+  function voiceInvite(targetUserId: number) {
+    return send({ type: 'voice_invite', target_user_id: targetUserId })
+  }
+  function voiceAccept() {
+    return send({ type: 'voice_accept' })
+  }
+  function voiceDecline() {
+    return send({ type: 'voice_decline' })
+  }
+  function voiceSignal(payload: unknown) {
+    return send({ type: 'voice_signal', payload })
+  }
+  function voiceEnd() {
+    return send({ type: 'voice_end' })
+  }
+
   // ==================== 消息处理 ====================
 
   function handleMessage(data: ServerMessage) {
@@ -678,6 +713,34 @@ export const useWebSocketStore = defineStore('websocket', () => {
         if (onListenState) {
           onListenState(data)
         }
+        break
+
+      case 'voice_invited':
+        if (onVoiceInvited) onVoiceInvited(data)
+        break
+
+      case 'voice_accepted':
+        if (onVoiceAccepted) onVoiceAccepted(data)
+        break
+
+      case 'voice_declined':
+        if (onVoiceDeclined) onVoiceDeclined(data)
+        break
+
+      case 'voice_signal':
+        if (onVoiceSignal) onVoiceSignal(data)
+        break
+
+      case 'voice_ended':
+        if (onVoiceEnded) onVoiceEnded(data)
+        break
+
+      case 'voice_timeout':
+        if (onVoiceTimeout) onVoiceTimeout(data)
+        break
+
+      case 'voice_busy':
+        if (onVoiceBusy) onVoiceBusy(data)
         break
 
       case 'intimacy_start':
@@ -922,6 +985,16 @@ export const useWebSocketStore = defineStore('websocket', () => {
     onListenState = callback
   }
 
+  // 语音通话：事件注册
+  function setOnVoiceInvited(callback: typeof onVoiceInvited) { onVoiceInvited = callback }
+  function setOnVoiceAccepted(callback: typeof onVoiceAccepted) { onVoiceAccepted = callback }
+  function setOnVoiceDeclined(callback: typeof onVoiceDeclined) { onVoiceDeclined = callback }
+  function setOnVoiceSignal(callback: typeof onVoiceSignal) { onVoiceSignal = callback }
+  function setOnVoiceEnded(callback: typeof onVoiceEnded) { onVoiceEnded = callback }
+  function setOnVoiceTimeout(callback: typeof onVoiceTimeout) { onVoiceTimeout = callback }
+  function setOnVoiceBusy(callback: typeof onVoiceBusy) { onVoiceBusy = callback }
+  function setOnVoiceError(callback: typeof onVoiceError) { onVoiceError = callback }
+
   /**
    * 广播自己的资料变更（昵称/头像），让同房间其他人也刷新
    */
@@ -969,6 +1042,13 @@ export const useWebSocketStore = defineStore('websocket', () => {
     listenSync,
     listenEnd,
     
+    // 语音通话：发送
+    voiceInvite,
+    voiceAccept,
+    voiceDecline,
+    voiceSignal,
+    voiceEnd,
+    
     // 事件注册
     setOnMessage,
     setOnUserJoined,
@@ -990,6 +1070,17 @@ export const useWebSocketStore = defineStore('websocket', () => {
     setOnListenDeclined,
     setOnListenSync,
     setOnListenEnded,
+    setOnListenState,
+    
+    // 语音通话：事件注册
+    setOnVoiceInvited,
+    setOnVoiceAccepted,
+    setOnVoiceDeclined,
+    setOnVoiceSignal,
+    setOnVoiceEnded,
+    setOnVoiceTimeout,
+    setOnVoiceBusy,
+    setOnVoiceError,
     setOnListenState
   }
 })

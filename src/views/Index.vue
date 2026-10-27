@@ -39,7 +39,8 @@
         <MessageList ref="messageListRef" :messages="messages" :loading="messagesLoading" :has-more="hasMoreMessages"
           :loading-more="loadingMoreMessages" :upload-progress="uploadProgress" :has-reply="!!replyToMessage"
           @load-more="handleLoadMore" @reply="handleReplyMessage" @burn="handleBurnMessage" @edit="handleEditMessage"
-          @resend="handleResendMessage" @sync="handleAudioSync" @scroll-change="handleScrollChange" />
+          @resend="handleResendMessage" @sync="handleAudioSync" @scroll-change="handleScrollChange"
+          @voice-call="handleVoiceCall" />
 
         <!-- 新消息提示按钮 -->
         <Transition name="new-msg-fade">
@@ -67,6 +68,9 @@
 
     <!-- 一起听：右下角悬浮胶囊（会话进行中常驻，可展开/收起） -->
     <ListenPill />
+
+    <!-- 语音通话：呼叫/接听/通话中弹窗 -->
+    <VoiceCallModal />
 
 
 
@@ -185,6 +189,7 @@ import IntimacyBondNotification from '@/components/intimacy/IntimacyBondNotifica
 import ChatHistoryPanel from '@/components/index/ChatHistoryPanel.vue'
 import ListenInviteBubble from '@/components/index/ListenInviteBubble.vue'
 import ListenPill from '@/components/index/ListenPill.vue'
+import VoiceCallModal from '@/components/index/VoiceCallModal.vue'
 import { getUserRooms, createRoom, joinRoom, leaveRoom, getRoomUserCount, toggleRoomLock as toggleRoomLockApi, clearRoomMessages, restoreRoomMessages, getDeletedMessagesCount } from '@/apis/room'
 import { getMessageList, sendTextMessage, sendImageMessage, sendVideoMessage, sendAudioMessage, sendFileMessage, editMessage } from '@/apis/message'
 import type { CreateRoomParams, JoinRoomParams } from '@/apis/room'
@@ -193,6 +198,7 @@ import { useDarkMode } from '@/composables/useDarkMode'
 import { useUserStore } from '@/store/user'
 import { useIntimacyStore } from '@/store/intimacy'
 import { useListenStore } from '@/store/listen'
+import { useVoiceCallStore } from '@/store/voiceCall'
 import type { ChatMessageItem } from '@/store/chat'
 
 // 使用用户 store
@@ -203,7 +209,8 @@ const intimacyStore = useIntimacyStore()
 
 // 使用一起听 store
 const listenStore = useListenStore()
-
+// 语音通话 store
+const voiceCallStore = useVoiceCallStore()
 // 使用深色模式 composable
 const { toggle: toggleDarkMode } = useDarkMode()
 
@@ -1427,6 +1434,19 @@ const handleScrollToNewMessage = () => {
   nextTick(() => {
     messageListRef.value?.scrollToBottomWithHistory(true)
   })
+}
+
+// 语音通话：从消息菜单发起
+const handleVoiceCall = async (payload: { userId: number; nickname: string }) => {
+  if (!wsStore.isAuthed) {
+    message.warning('连接尚未就绪，请稍后再试')
+    return
+  }
+  if (payload.userId === userStore.userInfo?.id) {
+    message.warning('不能呼叫自己')
+    return
+  }
+  await voiceCallStore.startCall(payload.userId, payload.nickname)
 }
 
 // 一起听：从音频播放器发起同步邀请

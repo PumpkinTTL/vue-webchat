@@ -54,6 +54,7 @@
         @edit="handleEdit"
         @resend="handleResend"
         @sync="handleSync"
+        @voice-call="handleVoiceCall"
         @scroll-to-message="handleScrollToMessage"
       />
     </div>
@@ -135,6 +136,7 @@ const emit = defineEmits<{
   resend: [message: Message]
   sync: [{ src: string; name: string; position: number; playing: boolean; duration: number }]
   scrollChange: [isAtBottom: boolean]
+  voiceCall: [{ userId: number; nickname: string }]
 }>()
 
 const messageContainer = ref<HTMLElement>()
@@ -313,6 +315,11 @@ const handleResend = (message: Message) => {
 // 一起听：音频播放器发起同步
 const handleSync = (payload: { src: string; name: string; position: number; playing: boolean; duration: number }) => {
   emit('sync', payload)
+}
+
+// 语音通话
+const handleVoiceCall = (payload: { userId: number; nickname: string }) => {
+  emit('voiceCall', payload)
 }
 
 // 滚动到指定消息 - 完全重构，不依赖ref
