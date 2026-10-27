@@ -62,7 +62,7 @@
           @send-image="handleSendImage" @send-video="handleSendVideo" @send-audio="handleSendAudio" @send-file="handleSendFile"
           @start-recording="handleStartRecording" @stop-recording="handleStopRecording" @cancel-recording="handleCancelRecording" @typing="handleTyping"
           @cancel-reply="handleCancelReply" @toggle-lock="handleToggleLock" @clear-room="handleClearRoom"
-          @restore-room="handleRestoreRoom" @open-history="handleOpenHistory" />
+          @restore-room="handleRestoreRoom" @open-history="handleOpenHistory" @voice-call="handleAttachVoiceCall" />
       </footer>
     </main>
 
@@ -1448,6 +1448,25 @@ const handleVoiceCall = async (payload: { userId: number; nickname: string }) =>
     return
   }
   await voiceCallStore.startCall(payload.userId, payload.nickname)
+}
+
+// 语音通话：从附件面板发起（房间内选在线用户）
+const handleAttachVoiceCall = async () => {
+  if (!wsStore.isAuthed) {
+    message.warning('连接尚未就绪，请稍后再试')
+    return
+  }
+  const me = userStore.userInfo?.id
+  const users = (wsStore.onlineUsers || [])
+    .filter((u: any) => Number(u.user_id) !== Number(me))
+    .map((u: any) => ({ userId: Number(u.user_id), nickname: u.nick_name || u.nickname || '用户' }))
+
+  if (users.length === 0) {
+    message.warning('房间内没有其他在线用户')
+    return
+  }
+  // 房间里只有一个人可呼 → 直接拨
+  await voiceCallStore.startCall(users[0].userId, users[0].nickname)
 }
 
 // 一起听：从音频播放器发起同步邀请
