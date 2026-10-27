@@ -99,7 +99,7 @@ const inSessionControls = computed(() => call.state === 'active' || call.state =
               class="vc-gain__slider"
               type="range"
               min="0.5"
-              max="3"
+              max="5"
               step="0.1"
               :value="call.remoteGainValue"
               :disabled="call.speakerMuted"

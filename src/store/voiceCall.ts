@@ -58,6 +58,10 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let remoteGain: GainNode | null = null
   /** 限幅器：增益放大后防削波 */
   let remoteLimiter: DynamicsCompressorNode | null = null
+  /** 人声增强 EQ */
+  let remoteEQ: BiquadFilterNode | null = null
+  /** 发送端处理链节点（用于清理） */
+  let sendNodes: AudioNode[] = []
   /** 耳返链路：本地麦克风 → sidetoneGain → 输出 */
   let sidetoneSource: MediaStreamAudioSourceNode | null = null
   let sidetoneGain: GainNode | null = null
@@ -104,12 +108,17 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       remoteLimiter?.disconnect()
     } catch (e) {}
     try {
+      remoteEQ?.disconnect()
+    } catch (e) {}
+    try {
       sidetoneSource?.disconnect()
       sidetoneGain?.disconnect()
     } catch (e) {}
     remoteSource = null
     remoteGain = null
     remoteLimiter = null
+    remoteEQ = null
+    cleanupSendNodes()
     sidetoneSource = null
     sidetoneGain = null
     if (audioCtx) {
@@ -193,91 +202,93 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
   /**
    * 把远端音频接到播放链路
-   * 优先走 Web Audio（gain 控制音量，Safari 也可靠）；失败时回退到 audio 元素
-   * 输出路由优先级：已选耳机 > 系统默认（插耳机时系统默认通常即耳机）
+   * 唯一播放路径：MediaStream → Web Audio(增益 + 限幅) → destination
+   * 不使用 <audio> 元素播放，避免与其抢占输出通道导致增益失效
    */
   function attachRemoteAudio(stream: MediaStream) {
-    if (!remoteAudioEl) {
-      const el = document.createElement('audio')
-      el.autoplay = true
-      el.setAttribute('playsinline', 'true')
-      el.style.display = 'none'
-      document.body.appendChild(el)
-      remoteAudioEl = el
-    }
-    remoteAudioEl.srcObject = stream
-    setRemoteVolume(speakerMuted.value ? 0 : 1)
-    remoteAudioEl.play().catch(() => {
-      // 自动播放被拦截：通话场景一般已有用户手势，失败也无妨
-    })
-
-    // 建立 Web Audio 链路（用于可靠的音量控制）
     try {
       if (!audioCtx) {
         const Ctx = window.AudioContext || (window as any).webkitAudioContext
         if (Ctx) audioCtx = new Ctx()
       }
-      if (audioCtx) {
-        if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {})
-        // 清理旧的链路
-        try {
-          remoteSource?.disconnect()
-        } catch (e) {}
-        remoteSource = audioCtx.createMediaStreamSource(stream)
-        remoteGain = audioCtx.createGain()
-        remoteGain.gain.value = speakerMuted.value ? 0 : remoteGainValue.value
-        // 限幅器：增益放大后抑制峰值，防止爆音失真
-        if (!remoteLimiter) {
-          remoteLimiter = audioCtx.createDynamicsCompressor()
-          remoteLimiter.threshold.value = -6   // 超过 -6dB 开始压缩
-          remoteLimiter.knee.value = 6          // 平滑过渡
-          remoteLimiter.ratio.value = 12        // 强压缩
-          remoteLimiter.attack.value = 0.003    // 快速响应
-          remoteLimiter.release.value = 0.25
-        }
-        remoteSource.connect(remoteGain)
-        remoteGain.connect(remoteLimiter)
-        remoteLimiter.connect(audioCtx.destination)
-        // 走 Web Audio 后，audio 元素静音避免双声道叠加
-        remoteAudioEl.muted = true
-      }
-    } catch (e) {
-      // Web Audio 不可用则继续用 audio 元素
-    }
+      if (!audioCtx) return
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {})
 
-    // 通话建立后主动选择一次输出设备（优先耳机）
-    void applyBestOutput()
+      // 清理旧链路
+      try {
+        remoteSource?.disconnect()
+      } catch (e) {}
+
+      remoteSource = audioCtx.createMediaStreamSource(stream)
+
+      // 人声增强 EQ：轻微提升 2-5kHz 让语音更清晰，衰减低频轰鸣
+      if (!remoteEQ) {
+        remoteEQ = audioCtx.createBiquadFilter()
+        remoteEQ.type = 'peaking'
+        remoteEQ.frequency.value = 3000  // 人声清晰度的关键频段
+        remoteEQ.Q.value = 1.0
+        remoteEQ.gain.value = 2          // +2dB 温和提升，过度会刺耳
+      }
+
+      remoteGain = audioCtx.createGain()
+      remoteGain.gain.value = speakerMuted.value ? 0 : remoteGainValue.value
+
+      // 限幅器：增益放大后抑制峰值，防止削波失真
+      if (!remoteLimiter) {
+        remoteLimiter = audioCtx.createDynamicsCompressor()
+        remoteLimiter.threshold.value = -6   // 超过 -6dB 开始压缩
+        remoteLimiter.knee.value = 6
+        remoteLimiter.ratio.value = 12
+        remoteLimiter.attack.value = 0.003
+        remoteLimiter.release.value = 0.25
+      }
+
+      remoteSource.connect(remoteEQ)
+      remoteEQ.connect(remoteGain)
+      remoteGain.connect(remoteLimiter)
+      remoteLimiter.connect(audioCtx.destination)
+    } catch (e) {
+      // Web Audio 不可用：退回 audio 元素直接播放（无增益能力）
+      if (!remoteAudioEl) {
+        const el = document.createElement('audio')
+        el.autoplay = true
+        el.setAttribute('playsinline', 'true')
+        el.style.display = 'none'
+        document.body.appendChild(el)
+        remoteAudioEl = el
+      }
+      remoteAudioEl.srcObject = stream
+      remoteAudioEl.muted = speakerMuted.value
+      remoteAudioEl.play().catch(() => {})
+    }
   }
 
   /** 设置远端音量（同时作用于 audio 元素与 Web Audio） */
   /**
    * 设置远端音量/增益
    * @param v 0 静音；0~1 正常范围；1 以上为增益放大（最高 3 倍）
-   * 说明：增益超过 1 会把小音量放大，适合对方声音太小时；
-   *      但过高会削波失真，用 DynamicsCompressor 兜住峰值
    */
   function setRemoteVolume(v: number) {
-    const safe = Math.max(0, Math.min(3, v))
+    const safe = Math.max(0, Math.min(5, v))
+    // 主路径：Web Audio 增益
+    if (remoteGain && audioCtx) {
+      // 用 setTargetAtTime 平滑过渡，避免拖动滑块时出现咔哒声
+      remoteGain.gain.setTargetAtTime(safe, audioCtx.currentTime, 0.02)
+      return
+    }
+    // 回退路径：audio 元素（无增益能力，只能 0~1）
     if (remoteAudioEl) {
       try {
-        // audio 元素的 volume 上限是 1，超过 1 的部分只能靠 gain
         remoteAudioEl.volume = Math.min(1, safe)
       } catch (e) {
         // iOS Safari 的 volume 只读，忽略
       }
     }
-    if (remoteGain && audioCtx) {
-      remoteGain.gain.setValueAtTime(safe, audioCtx.currentTime)
-    }
-    // Web Audio 生效时 audio 元素保持静音，避免双声道叠加
-    if (remoteAudioEl && audioCtx && remoteGain) {
-      remoteAudioEl.muted = true
-    }
   }
 
-  /** 设置远端增益倍数（1.0 = 原始音量，最高 3.0） */
+  /** 设置远端增益倍数（1.0 = 原始音量，最高 5.0） */
   function setRemoteGain(multiplier: number) {
-    const safe = Math.max(0.5, Math.min(3, multiplier))
+    const safe = Math.max(0.5, Math.min(5, multiplier))
     remoteGainValue.value = safe
     if (speakerMuted.value) return
     setRemoteVolume(safe)
@@ -491,12 +502,88 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     useWebSocketStore().voiceAccept()
     // 被叫先建好 peer，等主叫的 offer
     pc = createPeer()
-    localStream!.getTracks().forEach((t) => pc!.addTrack(t, localStream!))
+    addLocalTracks(pc!)
     void applyHighQualityAudio()
     startConnectWatchdog()
   }
 
   /** 被叫：拒接 */
+  /**
+   * 创建「经过处理」的发送轨道
+   * 麦克风 → 高通(去低频轰鸣) → 人声EQ(提升清晰度) → 压缩(稳定音量) → MediaStreamDestination
+   * 返回处理后的 MediaStream，用于 WebRTC 发送；同时保留原始流用于耳返
+   */
+  function createProcessedStream(): MediaStream | null {
+    if (!localStream || !audioCtx) return null
+    try {
+      const src = audioCtx.createMediaStreamSource(localStream)
+
+      // 高通：切掉 80Hz 以下（空调声、脚步、桌面震动）
+      const hp = audioCtx.createBiquadFilter()
+      hp.type = 'highpass'
+      hp.frequency.value = 80
+      hp.Q.value = 0.7
+
+      // 人声清晰度：2.5kHz 轻微提升
+      const presence = audioCtx.createBiquadFilter()
+      presence.type = 'peaking'
+      presence.frequency.value = 2500
+      presence.Q.value = 1.2
+      presence.gain.value = 3
+
+      // 去齿音：6kHz 以上轻微衰减，防止 s/sh 刺耳
+      const deEsser = audioCtx.createBiquadFilter()
+      deEsser.type = 'highshelf'
+      deEsser.frequency.value = 6500
+      deEsser.gain.value = -2
+
+      // 压缩：把忽大忽小的音量拉平，对方听感更稳定
+      const comp = audioCtx.createDynamicsCompressor()
+      comp.threshold.value = -24
+      comp.knee.value = 12
+      comp.ratio.value = 4
+      comp.attack.value = 0.005
+      comp.release.value = 0.15
+
+      // 输出到 WebRTC 用的流
+      const dest = audioCtx.createMediaStreamDestination()
+      src.connect(hp)
+      hp.connect(presence)
+      presence.connect(deEsser)
+      deEsser.connect(comp)
+      comp.connect(dest)
+
+      // 保存节点引用以便清理
+      sendNodes = [hp, presence, deEsser, comp, dest]
+
+      return dest.stream
+    } catch (e) {
+      return null
+    }
+  }
+
+  /** 清理发送端处理节点 */
+  function cleanupSendNodes() {
+    sendNodes.forEach((n) => {
+      try {
+        n.disconnect()
+      } catch (e) {}
+    })
+    sendNodes = []
+  }
+
+  /** 把本地轨道加入 PeerConnection（优先用处理后的流） */
+  function addLocalTracks(conn: RTCPeerConnection) {
+    if (!localStream) return
+    const processed = createProcessedStream()
+    if (processed) {
+      processed.getAudioTracks().forEach((t) => conn.addTrack(t, processed))
+    } else {
+      // 处理链不可用：退回原始流
+      localStream.getTracks().forEach((t) => conn.addTrack(t, localStream!))
+    }
+  }
+
   function declineCall() {
     if (state.value !== 'ringing') return
     useWebSocketStore().voiceDecline()
@@ -684,7 +771,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       state.value = 'connecting'
       try {
         pc = createPeer()
-        localStream!.getTracks().forEach((t) => pc!.addTrack(t, localStream!))
+        addLocalTracks(pc!)
         void applyHighQualityAudio()
         const offer = await pc.createOffer()
         await pc.setLocalDescription(offer)
