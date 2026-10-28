@@ -7,7 +7,15 @@
   }" :data-msg-id="message.id">
     <!-- 系统消息 -->
     <div v-if="message.type === 'system'" class="msg-system">
-      <span class="system-badge">{{ message.text }}</span>
+      <span v-if="message.call" class="system-call">
+        <svg class="system-call__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z" />
+        </svg>
+        <span class="system-call__title">语音通话</span>
+        <span class="system-call__detail">{{ callDetailText }}</span>
+      </span>
+      <span v-else class="system-badge">{{ message.text }}</span>
     </div>
 
     <!-- 普通消息 -->
@@ -444,6 +452,7 @@ import { ref, computed } from 'vue'
 import { message as antMessage, Modal } from 'ant-design-vue'
 import { formatDuration } from '@/utils/video'
 import { hasUrl, separateTextAndUrls } from '@/utils/linkParser'
+import type { CallRecordInfo } from '@/types/websocket'
 import AudioPlayer from './AudioPlayer.vue'
 import { claimPlayback } from '@/utils/mediaPlayback'
 
@@ -471,6 +480,7 @@ interface Message {
   audioUrl?: string
   audioDuration?: number
   audioName?: string
+  call?: CallRecordInfo
   time: Date | string
   isOwn: boolean
   sender?: {
@@ -568,6 +578,23 @@ const avatarUrl = computed(() => {
 
 const avatarChar = computed(() => {
   return senderName.value.charAt(0).toUpperCase()
+})
+
+const formatCallDuration = (seconds: number) => {
+  const minutes = Math.floor(seconds / 60)
+  const secs = Math.floor(seconds % 60)
+  return `${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
+
+const callDetailText = computed(() => {
+  const call = props.message.call
+  if (!call) return ''
+  if (call.status === 'ended' || call.status === 'disconnected' || call.status === 'left_room') {
+    return call.duration > 0 ? formatCallDuration(call.duration) : '未接通'
+  }
+  if (call.status === 'declined') return '已拒绝'
+  if (call.status === 'missed') return '未接听'
+  return '已取消'
 })
 
 // 处理图片URL
@@ -812,8 +839,8 @@ defineExpose({
 .msg-row {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 6px 0;
+  gap: 12px;
+  padding: 8px 0;
   width: 100%;
 
   &.msg-own {
@@ -876,12 +903,62 @@ defineExpose({
 }
 
 .system-badge {
-  padding: 4px 12px;
+  padding: 6px 14px;
   background: rgba($text-tertiary, 0.08);
   color: $text-tertiary;
   border-radius: $border-radius-round;
   font-size: $font-size-xs;
   font-weight: $font-weight-medium;
+}
+
+// 通话记录：居中的轻量条目，时长单独一栏
+.system-call {
+  display: inline-flex;
+  align-items: center;
+  gap: $spacing-sm;
+  padding: 7px 14px;
+  border-radius: $border-radius-round;
+  background: rgba($text-tertiary, 0.08);
+  color: $text-tertiary;
+  font-size: $font-size-xs;
+  font-weight: $font-weight-medium;
+  line-height: 1;
+}
+
+.system-call__icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.system-call__title {
+  color: $text-secondary;
+}
+
+.system-call__detail {
+  padding-left: $spacing-sm;
+  border-left: 1px solid rgba($text-tertiary, 0.25);
+  color: $text-tertiary;
+  font-variant-numeric: tabular-nums;
+}
+
+.dark-mode .system-badge {
+  background: rgba($text-tertiary-dark, 0.14);
+  color: $text-tertiary-dark;
+}
+
+.dark-mode .system-call {
+  background: rgba($text-tertiary-dark, 0.14);
+  color: $text-tertiary-dark;
+}
+
+.dark-mode .system-call__title {
+  color: $text-secondary-dark;
+}
+
+.dark-mode .system-call__detail {
+  border-left-color: rgba($text-tertiary-dark, 0.3);
+  color: $text-tertiary-dark;
 }
 
 // 头像容器
@@ -989,7 +1066,7 @@ defineExpose({
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
   max-width: 70%;
 }
@@ -999,7 +1076,7 @@ defineExpose({
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
   max-width: 70%;
 }
@@ -1072,10 +1149,10 @@ defineExpose({
 
 // 气泡
 .msg-bubble {
-  padding: 10px 14px;
+  padding: 11px 15px;
   border-radius: 4px 12px 12px 12px;
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: 15px;
+  line-height: 1.55;
   background: $bg-color-elevated;
   color: $text-primary;
   box-shadow: $box-shadow-sm;
@@ -1551,7 +1628,7 @@ html.dark-mode {
 .msg-sender {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-size: 12px;
   font-weight: 500;
   color: $text-tertiary;
@@ -1559,16 +1636,17 @@ html.dark-mode {
 }
 
 .msg-time {
-  font-size: 11px;
+  font-size: 12px;
   color: $text-tertiary;
+  font-variant-numeric: tabular-nums;
 }
 
 // 自己消息的元数据
 .msg-meta-own {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11px;
+  gap: 8px;
+  font-size: 12px;
   color: $text-tertiary;
   padding-right: 2px;
 }
@@ -2012,8 +2090,8 @@ html.dark-mode {
   }
 
   .msg-bubble {
-    padding: 8px 12px;
-    font-size: 13px;
+    padding: 10px 14px;
+    font-size: 14px;
   }
 
   .image-wrapper {
@@ -2041,15 +2119,15 @@ html.dark-mode {
   }
 
   .msg-sender {
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .msg-time {
-    font-size: 10px;
+    font-size: 11px;
   }
 
   .msg-meta-own {
-    font-size: 10px;
+    font-size: 11px;
   }
 }
 </style>

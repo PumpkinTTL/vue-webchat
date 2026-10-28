@@ -281,11 +281,16 @@ export interface RoomJoinedResponse {
   online_count: number
 }
 
+export interface CallRecordInfo {
+  duration: number
+  status: 'ended' | 'canceled' | 'declined' | 'missed' | 'disconnected' | 'left_room'
+}
+
 export interface MessageResponse {
   type: 'message'
   room_id: number
   message_id: number
-  message_type: 'text' | 'image' | 'voice' | 'video' | 'file' | 'audio'
+  message_type: 'text' | 'image' | 'voice' | 'video' | 'file' | 'audio' | 'system'
   from_user_id: number
   from_nickname: string
   from_avatar: string
@@ -304,6 +309,8 @@ export interface MessageResponse {
   file_size?: number
   file_extension?: string
   file_url?: string
+  // 通话记录（系统消息）
+  call?: CallRecordInfo
   // 引用回复
   reply_to?: {
     message_id: number

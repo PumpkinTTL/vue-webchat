@@ -788,6 +788,8 @@ const loadRoomMessages = async (roomId: number) => {
           fileSize: msg.fileSize,
           fileExtension: msg.fileExtension,
           fileUrl: fileUrl,
+          // 通话记录
+          call: msg.call,
           // 引用
           replyTo: msg.reply_to,
           // 编辑
@@ -857,6 +859,7 @@ function mapApiMessage(msg: any): ChatMessageItem {
     fileSize: msg.fileSize,
     fileExtension: msg.fileExtension,
     fileUrl: fix(msg.fileUrl),
+    call: msg.call,
     replyTo: msg.reply_to,
     edited: msg.edited || false,
     editedAt: msg.edited_at
@@ -1014,6 +1017,8 @@ const handleLoadMore = async () => {
           fileSize: msg.fileSize,
           fileExtension: msg.fileExtension,
           fileUrl: fileUrl,
+          // 通话记录
+          call: msg.call,
           // 引用
           replyTo: msg.reply_to,
           // 编辑
@@ -3089,7 +3094,8 @@ html.dark-mode .chat-app {
 // 输入区域 - 固定高度
 .input-area {
   flex: 0 0 auto;
-  padding: 12px 16px;
+  padding: 14px 20px;
+  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   background: $bg-color-elevated;
   border-top: 1px solid $border-base;
   position: relative;
@@ -3147,11 +3153,12 @@ html.dark-mode .chat-app {
   }
 
   .chat-header {
-    padding: 0 8px;
+    padding: 0 12px;
   }
 
   .input-area {
-    padding: 8px;
+    padding: 10px 12px;
+    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
   }
 }
 </style>

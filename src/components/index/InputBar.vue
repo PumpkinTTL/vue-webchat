@@ -1538,33 +1538,33 @@ defineExpose({
 // ==================== 移动端适配 ====================
 @media (max-width: 768px) {
   .input-bar {
-    gap: $spacing-sm;
+    gap: 10px;
   }
 
   .input-toolbar {
-    gap: 4px;
+    gap: 6px;
   }
 
   .tool-btn {
-    width: 32px;
-    height: 32px;
+    width: 36px;
+    height: 36px;
 
     svg {
-      width: 18px;
-      height: 18px;
+      width: 20px;
+      height: 20px;
     }
   }
 
   .text-input {
-    height: 36px;
-    padding: 0 44px 0 $spacing-sm;
+    height: 40px;
+    padding: 0 46px 0 12px;
     font-size: $font-size-sm;
   }
 
   .emoji-btn {
-    width: 28px;
-    height: 28px;
-    right: 6px;
+    width: 30px;
+    height: 30px;
+    right: 8px;
 
     svg {
       width: 18px;
@@ -1573,12 +1573,12 @@ defineExpose({
   }
 
   .send-btn {
-    width: 36px;
-    height: 36px;
+    width: 40px;
+    height: 40px;
 
     svg {
-      width: 18px;
-      height: 18px;
+      width: 20px;
+      height: 20px;
     }
   }
 

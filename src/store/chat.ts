@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import type { MessageResponse, MessageReadResponse } from '@/types/websocket'
+import type { CallRecordInfo, MessageResponse, MessageReadResponse } from '@/types/websocket'
 
 // 消息状态
 export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed'
@@ -35,6 +35,8 @@ export interface ChatMessageItem {
   fileSize?: number
   fileExtension?: string
   fileUrl?: string
+  // 通话记录
+  call?: CallRecordInfo
   // 引用回复
   replyTo?: any
   // 好感度信息
@@ -207,6 +209,11 @@ export const useChatStore = defineStore('chat', () => {
           message.fileUrl = data.file_url
         }
       }
+    }
+
+    // 通话记录
+    if (data.call) {
+      message.call = data.call
     }
 
     // 音频消息 - 处理URL
