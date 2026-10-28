@@ -8,6 +8,9 @@ onMounted(() => {
   call.bindEvents()
 })
 
+/** 全屏 ↔ 悬浮条 */
+const minimized = ref(false)
+
 /** 通话计时 */
 const elapsed = ref(0)
 let ticker: ReturnType<typeof setInterval> | null = null
@@ -27,6 +30,9 @@ watch(
       }, 1000)
     } else {
       elapsed.value = 0
+    }
+    if (!call.isBusy || s === 'ringing') {
+      minimized.value = false
     }
   },
   { immediate: true }
@@ -54,60 +60,115 @@ const statusText = computed(() => {
 })
 
 const avatarText = computed(() => (call.peerNickname || '?').slice(0, 1))
-
+const avatarFailed = ref(false)
+const avatarUrl = computed(() => {
+  const avatar = call.peerAvatar
+  if (!avatar || avatarFailed.value) return ''
+  return /^(https?:|blob:|data:)/i.test(avatar) ? avatar : (import.meta.env.VITE_SERVER_URL || '') + avatar
+})
+watch(() => call.peerAvatar, () => { avatarFailed.value = false })
 const isIncoming = computed(() => call.state === 'ringing')
 const inSessionControls = computed(() => call.state === 'active' || call.state === 'connecting')
+const canMinimize = computed(() => call.isBusy && call.state !== 'ringing')
+
+function minimize() {
+  if (canMinimize.value) minimized.value = true
+}
+
+function expand() {
+  minimized.value = false
+}
 </script>
 
 <template>
   <Teleport to="body">
-    <!-- 通话结束后的短暂提示 -->
     <Transition name="vc-fade">
       <div v-if="!call.isBusy && call.errorMessage" class="vc-toast">
         {{ call.errorMessage }}
       </div>
     </Transition>
 
-    <Transition name="vc-fade">
-      <div v-if="call.isBusy" class="vc-mask">
-        <div class="vc-card">
-          <!-- 头像：通话中显示呼吸圈 -->
+    <!-- 缩小后的悬浮条 -->
+      <div v-if="call.isBusy && minimized" key="mini" class="vc-mini">
+        <button class="vc-mini__main" @click="expand">
+          <span class="vc-mini__avatar">
+            <img v-if="avatarUrl" :src="avatarUrl" alt="对方头像" @error="avatarFailed = true" />
+            <template v-else>{{ avatarText }}</template>
+          </span>
+          <span class="vc-mini__info">
+            <strong>{{ call.peerNickname || '语音通话' }}</strong>
+            <span>{{ statusText }}</span>
+          </span>
+          <svg class="vc-mini__expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M8 3H5a2 2 0 00-2 2v3M16 3h3a2 2 0 012 2v3M8 21H5a2 2 0 01-2-2v-3M16 21h3a2 2 0 002-2v-3" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button class="vc-mini__end" aria-label="挂断" @click.stop="call.endCall()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z" transform="rotate(135 12 12)" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- 全屏通话 -->
+      <div v-else-if="call.isBusy" key="full" class="vc-full">
+        <header class="vc-full__top">
+          <button v-if="canMinimize" class="vc-top-btn" aria-label="缩小通话" @click="minimize">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <span v-else class="vc-top-btn vc-top-btn--placeholder" />
+          <span class="vc-full__label">语音通话</span>
+          <span class="vc-top-btn vc-top-btn--placeholder" />
+        </header>
+
+        <main class="vc-full__body">
           <div class="vc-avatar-wrap">
+            <span v-if="call.state === 'active'" class="vc-avatar-pulse" />
             <div class="vc-avatar" :class="{ 'vc-avatar--live': call.state === 'active' }">
-              {{ avatarText }}
+              <img v-if="avatarUrl" :src="avatarUrl" alt="对方头像" @error="avatarFailed = true" />
+              <template v-else>{{ avatarText }}</template>
             </div>
           </div>
 
-          <!-- 姓名 + 状态 -->
-          <div class="vc-name">{{ call.peerNickname || '未知用户' }}</div>
+          <h1 class="vc-name">{{ call.peerNickname || '未知用户' }}</h1>
           <div class="vc-status" :class="{ 'vc-status--live': call.state === 'active' }">
             {{ statusText }}
           </div>
 
-          <!-- 设备信息（仅通话中） -->
           <div v-if="call.state === 'active' && call.outputLabel" class="vc-devices">
             {{ call.inputLabel || '默认麦克风' }} · {{ call.outputLabel }}
           </div>
 
-          <!-- 音质模式切换 -->
-          <div v-if="call.state === 'active'" class="vc-mode">
-            <button
-              class="vc-mode__btn"
-              :class="{ 'is-active': call.audioMode === 'voice' }"
-              @click="call.setAudioMode('voice')"
-            >
-              通话
-            </button>
-            <button
-              class="vc-mode__btn"
-              :class="{ 'is-active': call.audioMode === 'music' }"
-              @click="call.setAudioMode('music')"
-            >
-              唱歌
-            </button>
+          <div v-if="call.errorMessage" class="vc-error">{{ call.errorMessage }}</div>
+
+          <div v-if="call.state === 'active'" class="vc-meters">
+            <div class="vc-meter">
+              <span class="vc-meter__label">{{ call.muted ? '已闭麦' : '我' }}</span>
+              <div class="vc-meter__track">
+                <span
+                  class="vc-meter__fill"
+                  :style="{ transform: `scaleX(${call.muted ? 0 : call.localLevel})` }"
+                />
+              </div>
+            </div>
+            <div v-if="call.remoteLevelVisible" class="vc-meter">
+              <span class="vc-meter__label">对方</span>
+              <div class="vc-meter__track">
+                <span class="vc-meter__fill vc-meter__fill--remote" :style="{ transform: `scaleX(${call.remoteLevel})` }" />
+              </div>
+            </div>
           </div>
 
-          <!-- 音量增益调节（仅通话中） -->
+          <button
+            v-if="call.state === 'active' && call.remotePlayBlocked"
+            class="vc-play-hint"
+            @click="call.resumeRemotePlayback()"
+          >
+            点按恢复声音
+          </button>
+
           <div v-if="call.state === 'active'" class="vc-gain">
             <svg class="vc-gain__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M11 5L6 9H2v6h4l5 4V5z" />
@@ -119,403 +180,560 @@ const inSessionControls = computed(() => call.state === 'active' || call.state =
               min="0.5"
               max="5"
               step="0.1"
+              aria-label="对方声音增益"
               :value="call.remoteGainValue"
               :disabled="call.speakerMuted"
               @input="call.setRemoteGain(Number(($event.target as HTMLInputElement).value))"
             />
             <span class="vc-gain__value">{{ call.remoteGainValue.toFixed(1) }}x</span>
           </div>
+        </main>
 
-          <!-- 操作区 -->
-          <div class="vc-actions" :class="{ 'vc-actions--incoming': isIncoming }">
-            <!-- 来电：接听 / 拒接 -->
-            <template v-if="isIncoming">
-              <button class="vc-btn vc-btn--danger" @click="call.declineCall()">
+        <footer class="vc-full__controls">
+          <template v-if="isIncoming">
+            <button class="vc-ctrl vc-ctrl--danger" @click="call.declineCall()">
+              <span class="vc-ctrl__icon">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z" transform="rotate(135 12 12)" />
                 </svg>
-                <span>拒接</span>
-              </button>
-              <button class="vc-btn vc-btn--success" @click="call.acceptCall()">
+              </span>
+              <span>拒接</span>
+            </button>
+            <button class="vc-ctrl vc-ctrl--success" @click="call.acceptCall()">
+              <span class="vc-ctrl__icon">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z" />
                 </svg>
-                <span>接听</span>
-              </button>
-            </template>
+              </span>
+              <span>接听</span>
+            </button>
+          </template>
 
-            <!-- 通话中 -->
-            <template v-else>
-              <!-- 静音 -->
-              <button
-                v-if="inSessionControls"
-                class="vc-btn vc-btn--ghost"
-                :class="{ 'vc-btn--active': call.muted }"
-                @click="call.toggleMute()"
-              >
+          <template v-else>
+            <button
+              v-if="inSessionControls"
+              class="vc-ctrl"
+              :class="{ 'is-active': call.muted }"
+              @click="call.toggleMute()"
+            >
+              <span class="vc-ctrl__icon">
                 <svg v-if="!call.muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/>
-                  <path d="M19 10v2a7 7 0 01-14 0v-2M12 19v4M8 23h8" stroke-linecap="round"/>
+                  <path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z" />
+                  <path d="M19 10v2a7 7 0 01-14 0v-2M12 19v4M8 23h8" stroke-linecap="round" />
                 </svg>
                 <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M1 1l22 22" stroke-linecap="round"/>
-                  <path d="M9 9v3a3 3 0 005.12 2.12M15 9.34V4a3 3 0 00-5.94-.6"/>
-                  <path d="M17 16.95A7 7 0 015 12v-2m14 0v2a7 7 0 01-.11 1.23M12 19v4M8 23h8" stroke-linecap="round"/>
+                  <path d="M1 1l22 22" stroke-linecap="round" />
+                  <path d="M9 9v3a3 3 0 005.12 2.12M15 9.34V4a3 3 0 00-5.94-.6" />
+                  <path d="M17 16.95A7 7 0 015 12v-2m14 0v2a7 7 0 01-.11 1.23M12 19v4M8 23h8" stroke-linecap="round" />
                 </svg>
-                <span>{{ call.muted ? '已闭麦' : '闭麦' }}</span>
-              </button>
+              </span>
+              <span>{{ call.muted ? '已闭麦' : '闭麦' }}</span>
+            </button>
 
-              <!-- 声音开关（静音对方） -->
-              <button
-                v-if="call.state === 'active'"
-                class="vc-btn vc-btn--ghost"
-                :class="{ 'vc-btn--active': call.speakerMuted }"
-                @click="call.toggleSpeaker()"
-              >
+            <button
+              v-if="call.state === 'active'"
+              class="vc-ctrl"
+              :class="{ 'is-active': call.speakerMuted }"
+              @click="call.toggleSpeaker()"
+            >
+              <span class="vc-ctrl__icon">
                 <svg v-if="!call.speakerMuted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M11 5L6 9H2v6h4l5 4V5z"/>
-                  <path d="M19.07 4.93a10 10 0 010 14.14M15.54 8.46a5 5 0 010 7.07" stroke-linecap="round"/>
+                  <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                  <path d="M19.07 4.93a10 10 0 010 14.14M15.54 8.46a5 5 0 010 7.07" stroke-linecap="round" />
                 </svg>
                 <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M11 5L6 9H2v6h4l5 4V5z"/>
-                  <path d="M23 9l-6 6M17 9l6 6" stroke-linecap="round"/>
+                  <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                  <path d="M23 9l-6 6M17 9l6 6" stroke-linecap="round" />
                 </svg>
-                <span>{{ call.speakerMuted ? '已静音' : '声音' }}</span>
-              </button>
+              </span>
+              <span>{{ call.speakerMuted ? '已静音' : '声音' }}</span>
+            </button>
 
-              <!-- 耳返（建议戴耳机） -->
-              <button
-                v-if="call.state === 'active'"
-                class="vc-btn vc-btn--ghost"
-                :class="{ 'vc-btn--active': call.sidetone }"
-                title="耳返：听到自己的声音，建议戴耳机使用"
-                @click="call.toggleSidetone()"
-              >
+            <button
+              v-if="call.state === 'active'"
+              class="vc-ctrl"
+              :class="{ 'is-active': call.sidetone }"
+              title="耳返：听到自己的声音，建议戴耳机使用"
+              @click="call.toggleSidetone()"
+            >
+              <span class="vc-ctrl__icon">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M3 18v-6a9 9 0 0118 0v6"/>
-                  <path d="M21 19a2 2 0 01-2 2h-1a2 2 0 01-2-2v-3a2 2 0 012-2h3v5zM3 19a2 2 0 002 2h1a2 2 0 002-2v-3a2 2 0 00-2-2H3v5z"/>
+                  <path d="M3 18v-6a9 9 0 0118 0v6" />
+                  <path d="M21 19a2 2 0 01-2 2h-1a2 2 0 01-2-2v-3a2 2 0 012-2h3v5zM3 19a2 2 0 002 2h1a2 2 0 002-2v-3a2 2 0 00-2-2H3v5z" />
                 </svg>
-                <span>{{ call.sidetone ? '耳返开' : '耳返' }}</span>
-              </button>
+              </span>
+              <span>{{ call.sidetone ? '耳返开' : '耳返' }}</span>
+            </button>
 
-              <!-- 挂断 -->
-              <button class="vc-btn vc-btn--danger" @click="call.endCall()">
+            <button class="vc-ctrl vc-ctrl--danger" @click="call.endCall()">
+              <span class="vc-ctrl__icon">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z" transform="rotate(135 12 12)" />
                 </svg>
-                <span>挂断</span>
-              </button>
-            </template>
-          </div>
-        </div>
+              </span>
+              <span>挂断</span>
+            </button>
+          </template>
+        </footer>
       </div>
-    </Transition>
   </Teleport>
 </template>
 
 <style scoped lang="scss">
 @import '@/styles/variables.scss';
 
-// ==================== 遮罩与卡片 ====================
-.vc-mask {
-  position: fixed;
-  inset: 0;
-  z-index: $z-index-modal;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(15, 23, 42, 0.55);
-  backdrop-filter: blur(6px);
-}
-
-.vc-card {
-  width: 320px;
-  padding: $spacing-xl $spacing-lg $spacing-lg;
-  border-radius: $border-radius-xl;
-  background: $bg-color-elevated;
-  border: 1px solid $border-base;
-  box-shadow: $box-shadow-xl;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
-// ==================== 头像 ====================
-.vc-avatar-wrap {
-  margin-bottom: $spacing-md;
-}
-
-.vc-avatar {
-  width: 80px;
-  height: 80px;
-  border-radius: $border-radius-round;
-  background: $primary-color;
-  color: #fff;
-  font-size: $font-size-2xl;
-  font-weight: $font-weight-semibold;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  position: relative;
-}
-
-// 通话中呼吸圈
-.vc-avatar--live::after {
-  content: '';
-  position: absolute;
-  inset: -6px;
-  border-radius: $border-radius-round;
-  border: 2px solid rgba($primary-color, 0.4);
-  animation: vc-pulse 1.8s ease-out infinite;
-}
-
-@keyframes vc-pulse {
-  0% { transform: scale(1); opacity: 0.8; }
-  100% { transform: scale(1.2); opacity: 0; }
-}
-
-// ==================== 文字 ====================
-.vc-name {
-  font-size: $font-size-lg;
-  font-weight: $font-weight-semibold;
-  color: $text-primary;
-}
-
-.vc-status {
-  margin-top: $spacing-xs;
-  font-size: $font-size-sm;
-  color: $text-tertiary;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.3px;
-}
-
-// 通话中状态变绿
-.vc-status--live {
-  color: $success-color;
-  font-weight: $font-weight-medium;
-}
-
-.vc-devices {
-  margin-top: $spacing-xs;
-  font-size: $font-size-xs;
-  color: $text-placeholder;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-// ==================== 音质模式 ====================
-.vc-mode {
-  display: flex;
-  gap: $spacing-xs;
-  margin-top: $spacing-md;
-  padding: 3px;
-  border-radius: $border-radius-round;
-  background: $bg-color-page;
-  border: 1px solid $border-base;
-}
-
-.vc-mode__btn {
-  padding: 5px 16px;
-  border: none;
-  border-radius: $border-radius-round;
-  background: transparent;
-  color: $text-tertiary;
-  font-size: $font-size-xs;
-  font-family: inherit;
-  cursor: pointer;
-  transition: background $transition-fast, color $transition-fast;
-
-  &.is-active {
-    background: $primary-color;
-    color: #fff;
-    font-weight: $font-weight-medium;
-  }
-
-  &:not(.is-active):hover {
-    color: $text-secondary;
-  }
+.vc-full,
+.vc-mini {
+  --vc-bg: #{$bg-color-page};
+  --vc-card: #{$bg-color-elevated};
+  --vc-border: #{$border-base};
+  --vc-border-light: #{$border-light};
+  --vc-text: #{$text-primary};
+  --vc-text-2: #{$text-secondary};
+  --vc-text-3: #{$text-tertiary};
 }
 
 :global(.dark-mode) {
-  .vc-mode {
-    background: $bg-color-page-dark;
-    border-color: $border-base-dark;
-  }
-
-  .vc-mode__btn {
-    color: $text-tertiary-dark;
-
-    &:not(.is-active):hover {
-      color: $text-secondary-dark;
-    }
+  .vc-full,
+  .vc-mini {
+    --vc-bg: #{$bg-color-dark};
+    --vc-card: #{$bg-color-elevated-dark};
+    --vc-border: #{$border-base-dark};
+    --vc-border-light: #{$border-base-dark};
+    --vc-text: #{$text-primary-dark};
+    --vc-text-2: #{$text-secondary-dark};
+    --vc-text-3: #{$text-tertiary-dark};
   }
 }
 
-// ==================== 音量增益 ====================
-.vc-gain {
-  width: 100%;
-  margin-top: $spacing-md;
-  display: flex;
-  align-items: center;
-  gap: $spacing-sm;
-}
-
-.vc-gain__icon {
-  width: 15px;
-  height: 15px;
-  color: $text-tertiary;
-  flex-shrink: 0;
-}
-
-.vc-gain__slider {
-  flex: 1;
-  height: 4px;
-  border-radius: 2px;
-  background: $border-base;
-  appearance: none;
-  outline: none;
-  cursor: pointer;
-
-  &::-webkit-slider-thumb {
-    appearance: none;
-    width: 14px;
-    height: 14px;
-    border-radius: $border-radius-round;
-    background: $primary-color;
-    cursor: pointer;
-    transition: transform $transition-fast;
-
-    &:hover {
-      transform: scale(1.15);
-    }
-  }
-
-  &::-moz-range-thumb {
-    width: 14px;
-    height: 14px;
-    border: none;
-    border-radius: $border-radius-round;
-    background: $primary-color;
-    cursor: pointer;
-  }
-
-  &:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-}
-
-.vc-gain__value {
-  font-size: $font-size-xs;
-  color: $text-tertiary;
-  font-variant-numeric: tabular-nums;
-  min-width: 32px;
-  text-align: right;
-}
-
-// 深色模式下增益控件
-:global(.dark-mode) {
-  .vc-gain__icon {
-    color: $text-tertiary-dark;
-  }
-
-  .vc-gain__slider {
-    background: $border-base-dark;
-  }
-
-  .vc-gain__value {
-    color: $text-tertiary-dark;
-  }
-}
-
-// ==================== 操作按钮 ====================
-.vc-actions {  display: flex;
-  gap: $spacing-md;
-  margin-top: $spacing-lg;
-  align-items: flex-start;
-}
-
-.vc-btn {
-  min-width: 60px;
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: $spacing-xs;
-  padding: 0;
-  transition: transform $transition-fast;
-
-  &:active {
-    transform: scale(0.94);
-  }
-
-  svg {
-    width: 54px;
-    height: 54px;
-    padding: 15px;
-    border-radius: $border-radius-round;
-    box-sizing: border-box;
-    color: #fff;
-  }
-
-  span {
-    font-size: $font-size-xs;
-    color: $text-secondary;
-    white-space: nowrap;
-  }
-
-  // 挂断 / 拒接
-  &--danger svg {
-    background: $danger-color;
-  }
-
-  // 接听
-  &--success svg {
-    background: $success-color;
-  }
-
-  // 中性操作
-  &--ghost svg {
-    background: $bg-color-page;
-    color: $text-secondary;
-    border: 1px solid $border-base;
-  }
-
-  // 激活态（已闭麦 / 耳返开）
-  &--active svg {
-    background: $primary-color;
-    color: #fff;
-    border-color: $primary-color;
-  }
-
-  &--active span {
-    color: $primary-color;
-    font-weight: $font-weight-medium;
-  }
-}
-
-// ==================== Toast ====================
 .vc-toast {
   position: fixed;
   left: 50%;
   bottom: 96px;
   transform: translateX(-50%);
-  z-index: $z-index-modal;
-  padding: 10px 18px;
+  z-index: $z-index-tooltip;
+  max-width: calc(100vw - 48px);
+  padding: 10px 16px;
+  border: 1px solid var(--vc-border, #{$border-base});
   border-radius: $border-radius-base;
-  background: $bg-color-elevated;
-  border: 1px solid $border-base;
+  background: var(--vc-card, #{$bg-color-elevated});
   box-shadow: $box-shadow-lg;
-  color: $text-regular;
+  color: var(--vc-text, #{$text-primary});
   font-size: $font-size-sm;
-  pointer-events: none;
+  line-height: 1.5;
+  text-align: center;
 }
 
-// ==================== 过渡 ====================
+/* ==================== 全屏通话 ==================== */
+.vc-full {
+  position: fixed;
+  inset: 0;
+  z-index: $z-index-modal;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--vc-bg);
+  color: var(--vc-text);
+  overflow: hidden;
+}
+
+.vc-full__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: $spacing-sm $spacing-md;
+  padding-top: calc(#{$spacing-sm} + env(safe-area-inset-top, 0px));
+  flex-shrink: 0;
+}
+
+.vc-full__label {
+  font-size: $font-size-sm;
+  color: var(--vc-text-3);
+  letter-spacing: 0.04em;
+}
+
+.vc-top-btn {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--vc-border);
+  border-radius: $border-radius-round;
+  background: transparent;
+  color: var(--vc-text-2);
+  cursor: pointer;
+  transition: background-color $transition-fast, color $transition-fast, border-color $transition-fast;
+
+  svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  &:hover {
+    background: var(--vc-card);
+    color: var(--vc-text);
+  }
+
+  &--placeholder {
+    border-color: transparent;
+    pointer-events: none;
+  }
+}
+
+.vc-full__body {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 460px;
+  margin: 0 auto;
+  padding: $spacing-lg;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: $spacing-sm;
+  text-align: center;
+}
+
+.vc-avatar-wrap {
+  position: relative;
+  width: 128px;
+  height: 128px;
+  display: grid;
+  place-items: center;
+  margin-bottom: $spacing-md;
+}
+
+.vc-avatar-pulse {
+  position: absolute;
+  inset: -10px;
+  border-radius: 50%;
+  border: 2px solid rgba($success-color, 0.28);
+  animation: vc-pulse 2s ease-out infinite;
+}
+
+.vc-avatar {
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  background: var(--vc-card);
+  border: 1px solid var(--vc-border);
+  display: grid;
+  place-items: center;
+  color: var(--vc-text);
+  font-family: $font-family-heading;
+  font-size: 42px;
+  font-weight: $font-weight-semibold;
+  box-shadow: $box-shadow-base;
+}
+
+.vc-avatar img,
+.vc-mini__avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+.vc-avatar--live {
+  background: $primary-color;
+  border-color: $primary-color;
+  color: #fff;
+}
+
+@keyframes vc-pulse {
+  0% { transform: scale(0.96); opacity: 0.8; }
+  70% { transform: scale(1.08); opacity: 0; }
+  100% { transform: scale(1.08); opacity: 0; }
+}
+
+.vc-name {
+  margin: 0;
+  font-family: $font-family-heading;
+  font-size: $font-size-2xl;
+  font-weight: $font-weight-semibold;
+  line-height: 1.3;
+  color: var(--vc-text);
+}
+
+.vc-status {
+  font-size: $font-size-base;
+  color: var(--vc-text-3);
+  font-variant-numeric: tabular-nums;
+
+  &--live {
+    color: var(--vc-text-2);
+  }
+}
+
+.vc-devices {
+  max-width: 100%;
+  font-size: $font-size-xs;
+  color: var(--vc-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vc-error {
+  max-width: 100%;
+  padding: $spacing-sm $spacing-md;
+  border-radius: $border-radius-base;
+  background: rgba($danger-color, 0.08);
+  color: $danger-color;
+  font-size: $font-size-xs;
+  line-height: 1.5;
+}
+
+.vc-meters {
+  width: min(280px, 82%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: $spacing-sm;
+}
+
+.vc-meter {
+  display: flex;
+  align-items: center;
+  gap: $spacing-sm;
+}
+
+.vc-meter__label {
+  width: 40px;
+  flex-shrink: 0;
+  font-size: $font-size-xs;
+  color: var(--vc-text-3);
+  text-align: right;
+}
+
+.vc-meter__track {
+  flex: 1;
+  height: 4px;
+  border-radius: $border-radius-round;
+  background: var(--vc-border-light);
+  overflow: hidden;
+}
+
+.vc-meter__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: $primary-color;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 80ms linear;
+}
+
+.vc-meter__fill--remote {
+  background: $primary-light;
+}
+
+.vc-play-hint {
+  margin-top: $spacing-sm;
+  padding: 8px $spacing-md;
+  border: 1px solid rgba($primary-color, 0.4);
+  border-radius: $border-radius-round;
+  background: rgba($primary-color, 0.08);
+  color: $primary-color;
+  font-size: $font-size-xs;
+  cursor: pointer;
+  transition: background-color $transition-fast;
+
+  &:hover {
+    background: rgba($primary-color, 0.14);
+  }
+}
+
+.vc-gain {
+  width: min(320px, 100%);
+  display: flex;
+  align-items: center;
+  gap: $spacing-sm;
+  margin-top: $spacing-sm;
+  padding: 8px 12px;
+  border: 1px solid var(--vc-border);
+  border-radius: $border-radius-round;
+  background: var(--vc-card);
+}
+
+.vc-gain__icon {
+  width: 18px;
+  height: 18px;
+  color: var(--vc-text-3);
+  flex-shrink: 0;
+}
+
+.vc-gain__slider {
+  flex: 1;
+  min-width: 0;
+  accent-color: $primary-color;
+}
+
+.vc-gain__value {
+  min-width: 36px;
+  font-size: $font-size-xs;
+  color: var(--vc-text-3);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.vc-full__controls {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: $spacing-xl;
+  padding: $spacing-lg $spacing-lg;
+  padding-bottom: calc(#{$spacing-lg} + env(safe-area-inset-bottom, 0px));
+  flex-shrink: 0;
+}
+
+.vc-ctrl {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--vc-text-2);
+  font-size: $font-size-xs;
+  cursor: pointer;
+  min-width: 52px;
+
+  &__icon {
+    width: 54px;
+    height: 54px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--vc-card);
+    border: 1px solid var(--vc-border);
+    color: var(--vc-text-2);
+    transition: background-color $transition-fast, color $transition-fast, border-color $transition-fast;
+
+    svg {
+      width: 22px;
+      height: 22px;
+    }
+  }
+
+  &:hover &__icon {
+    background: var(--vc-bg);
+    color: var(--vc-text);
+  }
+
+  &.is-active &__icon {
+    background: $primary-color;
+    border-color: $primary-color;
+    color: #fff;
+  }
+
+  &--danger &__icon {
+    background: $danger-color;
+    border-color: $danger-color;
+    color: #fff;
+  }
+
+  &--success &__icon {
+    background: $success-color;
+    border-color: $success-color;
+    color: #fff;
+  }
+}
+
+/* ==================== 缩小后的悬浮条 ==================== */
+.vc-mini {
+  position: fixed;
+  top: calc(#{$spacing-md} + env(safe-area-inset-top, 0px));
+  right: $spacing-md;
+  z-index: $z-index-fixed;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--vc-border);
+  border-radius: $border-radius-round;
+  background: var(--vc-card);
+  box-shadow: $box-shadow-lg;
+  color: var(--vc-text);
+  max-width: calc(100vw - 32px);
+}
+
+.vc-mini__main {
+  display: flex;
+  align-items: center;
+  gap: $spacing-sm;
+  min-width: 0;
+  padding: 4px 6px;
+  border: none;
+  border-radius: $border-radius-round;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.vc-mini__avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: $primary-color;
+  color: #fff;
+  display: grid;
+  place-items: center;
+  font-size: $font-size-sm;
+  font-weight: $font-weight-semibold;
+  flex-shrink: 0;
+}
+
+.vc-mini__info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+
+  strong {
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: $font-size-xs;
+    font-weight: $font-weight-semibold;
+  }
+
+  span {
+    font-size: 10px;
+    color: var(--vc-text-3);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.vc-mini__expand {
+  width: 14px;
+  height: 14px;
+  color: var(--vc-text-3);
+  flex-shrink: 0;
+}
+
+.vc-mini__end {
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 50%;
+  background: rgba($danger-color, 0.1);
+  color: $danger-color;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+
+  svg {
+    width: 16px;
+    height: 16px;
+  }
+}
+
 .vc-fade-enter-active,
 .vc-fade-leave-active {
   transition: opacity $transition-base;
@@ -526,68 +744,35 @@ const inSessionControls = computed(() => call.state === 'active' || call.state =
   opacity: 0;
 }
 
-// ==================== 深色模式 ====================
-:global(.dark-mode) {
-  .vc-mask {
-    background: rgba(0, 0, 0, 0.65);
-  }
-
-  .vc-card {
-    background: $bg-color-elevated-dark;
-    border-color: $border-base-dark;
-    box-shadow: $box-shadow-lg-dark;
-  }
-
-  .vc-name {
-    color: $text-primary-dark;
-  }
-
-  .vc-status {
-    color: $text-tertiary-dark;
-  }
-
-  .vc-devices {
-    color: $text-placeholder-dark;
-  }
-
-  .vc-btn {
-    span {
-      color: $text-secondary-dark;
-    }
-
-    &--ghost svg {
-      background: $bg-color-page-dark;
-      color: $text-secondary-dark;
-      border-color: $border-base-dark;
-    }
-  }
-
-  .vc-toast {
-    background: $bg-color-elevated-dark;
-    border-color: $border-base-dark;
-    color: $text-regular-dark;
-  }
-}
-
-// ==================== 窄屏 ====================
 @media (max-width: 480px) {
-  .vc-card {
-    width: calc(100vw - 48px);
-    max-width: 320px;
+  .vc-full__controls {
+    gap: $spacing-lg;
+    padding-left: $spacing-md;
+    padding-right: $spacing-md;
   }
 
-  .vc-actions {
-    gap: $spacing-sm;
+  .vc-ctrl {
+    min-width: 48px;
   }
 
-  .vc-btn {
-    min-width: 52px;
+  .vc-ctrl__icon {
+    width: 50px;
+    height: 50px;
+  }
 
-    svg {
-      width: 48px;
-      height: 48px;
-      padding: 13px;
-    }
+  .vc-full__body {
+    padding: $spacing-md;
+  }
+
+  .vc-avatar-wrap {
+    width: 110px;
+    height: 110px;
+  }
+
+  .vc-avatar {
+    width: 96px;
+    height: 96px;
+    font-size: 36px;
   }
 }
 </style>

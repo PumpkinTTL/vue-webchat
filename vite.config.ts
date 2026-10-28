@@ -61,6 +61,11 @@ export default defineConfig({
         target: 'http://localhost:2346',
         ws: true,
         changeOrigin: true
+      },
+      // K歌伴奏/歌词等本地静态资源（与生产 /storage 行为一致）
+      '/storage': {
+        target: 'http://localhost:7070',
+        changeOrigin: true
       }
     }
   }

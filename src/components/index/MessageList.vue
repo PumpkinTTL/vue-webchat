@@ -136,7 +136,7 @@ const emit = defineEmits<{
   resend: [message: Message]
   sync: [{ src: string; name: string; position: number; playing: boolean; duration: number }]
   scrollChange: [isAtBottom: boolean]
-  voiceCall: [{ userId: number; nickname: string }]
+  voiceCall: [{ userId: number; nickname: string; avatar?: string }]
 }>()
 
 const messageContainer = ref<HTMLElement>()
@@ -318,7 +318,7 @@ const handleSync = (payload: { src: string; name: string; position: number; play
 }
 
 // 语音通话
-const handleVoiceCall = (payload: { userId: number; nickname: string }) => {
+const handleVoiceCall = (payload: { userId: number; nickname: string; avatar?: string }) => {
   emit('voiceCall', payload)
 }
 

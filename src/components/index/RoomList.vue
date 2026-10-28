@@ -29,6 +29,7 @@
           <div class="room-content">
             <div class="room-header">
               <span class="room-name">{{ room.name }}</span>
+              <span v-if="KARAOKE_ENABLED && room.room_type === 'karaoke'" class="room-type-badge">K歌</span>
               <span class="room-badge">
                 <span class="badge-label">ID</span>
                 <span class="badge-value">{{ room.id }}</span>
@@ -57,11 +58,13 @@
 
 <script setup lang="ts">
 import { Modal } from 'ant-design-vue'
+import { KARAOKE_ENABLED } from '@/config/features'
 
 interface Room {
   id: string | number
   name: string
   description?: string
+  room_type?: 'chat' | 'karaoke'
   unreadCount?: number
 }
 
@@ -247,6 +250,17 @@ const handleLeaveRoom = (room: Room) => {
   align-items: center;
   gap: $spacing-sm;
   min-width: 0;
+}
+
+.room-type-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: $border-radius-sm;
+  background: rgba($primary-color, 0.12);
+  color: $primary-color;
+  font-size: 10px;
+  font-weight: $font-weight-semibold;
+  line-height: 16px;
 }
 
 .room-name {

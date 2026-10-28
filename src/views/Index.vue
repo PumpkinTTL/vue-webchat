@@ -58,7 +58,8 @@
         <!-- 一起听：邀请/等待气泡（非 toast，显示在输入框上方） -->
         <ListenInviteBubble />
         <InputBar ref="inputBarRef" :disabled="isInputDisabled" :reply-to="replyToMessage" :is-admin="userStore.isAdmin"
-          :current-room="currentRoom" :deleted-count="deletedCount" @send="handleSendMessage"
+          :current-room="currentRoom" :deleted-count="deletedCount"
+          :recording-level="recordLevel" :recording-seconds="recordSeconds" :recording-ready="recordReady" :recording-active="recordActive" @send="handleSendMessage"
           @send-image="handleSendImage" @send-video="handleSendVideo" @send-audio="handleSendAudio" @send-file="handleSendFile"
           @start-recording="handleStartRecording" @stop-recording="handleStopRecording" @cancel-recording="handleCancelRecording" @typing="handleTyping"
           @cancel-reply="handleCancelReply" @toggle-lock="handleToggleLock" @clear-room="handleClearRoom"
@@ -72,6 +73,12 @@
     <!-- 语音通话：呼叫/接听/通话中弹窗 -->
     <VoiceCallModal />
 
+    <!-- K 歌房（room_type=karaoke 自动打开） -->
+    <KaraokeRoom
+      v-if="KARAOKE_ENABLED && karaokeStore.roomOpen"
+      :room-name="currentRoom?.name || 'K歌房'"
+      @close="karaokeStore.exitRoom()"
+    />
 
 
     <!-- 创建房间弹窗 -->
@@ -85,6 +92,12 @@
         <a-form-item label="房间简介">
           <a-textarea v-model:value="createRoomForm.description" placeholder="请输入房间简介（可选）" :maxlength="100" show-count
             :rows="2" autocomplete="off" />
+        </a-form-item>
+        <a-form-item v-if="KARAOKE_ENABLED" label="房间类型" extra="K歌房进入后可上麦唱歌">
+          <a-radio-group v-model:value="createRoomForm.room_type">
+            <a-radio-button value="chat">普通房</a-radio-button>
+            <a-radio-button value="karaoke">K歌房</a-radio-button>
+          </a-radio-group>
         </a-form-item>
         <a-form-item label="房间密码" class="mb-0">
           <a-input-password v-model:value="createRoomForm.password" placeholder="设置密码后为私密房间（可选）" :maxlength="20"
@@ -189,6 +202,7 @@ import IntimacyBondNotification from '@/components/intimacy/IntimacyBondNotifica
 import ChatHistoryPanel from '@/components/index/ChatHistoryPanel.vue'
 import ListenInviteBubble from '@/components/index/ListenInviteBubble.vue'
 import ListenPill from '@/components/index/ListenPill.vue'
+import KaraokeRoom from '@/components/karaoke/KaraokeRoom.vue'
 import VoiceCallModal from '@/components/index/VoiceCallModal.vue'
 import { getUserRooms, createRoom, joinRoom, leaveRoom, getRoomUserCount, toggleRoomLock as toggleRoomLockApi, clearRoomMessages, restoreRoomMessages, getDeletedMessagesCount } from '@/apis/room'
 import { getMessageList, sendTextMessage, sendImageMessage, sendVideoMessage, sendAudioMessage, sendFileMessage, editMessage } from '@/apis/message'
@@ -199,6 +213,10 @@ import { useUserStore } from '@/store/user'
 import { useIntimacyStore } from '@/store/intimacy'
 import { useListenStore } from '@/store/listen'
 import { useVoiceCallStore } from '@/store/voiceCall'
+import { useKaraokeStore } from '@/store/karaoke'
+import { KARAOKE_ENABLED } from '@/config/features'
+import { audioSessionType, requestMicStream, restoreAudioSession } from '@/utils/audioSession'
+import { reportMicDiagnostic } from '@/utils/micDiagnostics'
 import type { ChatMessageItem } from '@/store/chat'
 
 // 使用用户 store
@@ -211,6 +229,8 @@ const intimacyStore = useIntimacyStore()
 const listenStore = useListenStore()
 // 语音通话 store
 const voiceCallStore = useVoiceCallStore()
+const karaokeStore = useKaraokeStore()
+
 // 使用深色模式 composable
 const { toggle: toggleDarkMode } = useDarkMode()
 
@@ -468,6 +488,7 @@ onMounted(async () => {
   // 连接恢复 / 页面回前台 → HTTP 兜底补拉，补上断线期间可能错过的消息
   wsStore.setOnResync(() => {
     void resyncMessages()
+    karaokeStore.handleResync()
   })
 
   // 一起听：远程事件接入
@@ -521,6 +542,8 @@ onUnmounted(() => {
   if (typingTimer) {
     clearTimeout(typingTimer)
   }
+
+  handleCancelRecording()
 })
 
 // 监听 WebSocket 认证成功后自动加入房间
@@ -659,7 +682,10 @@ const loadUserRooms = async () => {
   try {
     const result = await getUserRooms()
     if (result.code === 0) {
-      roomList.value = result.data || []
+      // K 歌暂停期间：连存量 K 歌房也不在房间列表显示
+      roomList.value = (result.data || []).filter(
+        (r: any) => KARAOKE_ENABLED || r.room_type !== 'karaoke'
+      )
 
       // 恢复上次选中的房间
       const savedRoomId = localStorage.getItem('currentRoomId')
@@ -1035,7 +1061,8 @@ const createRoomLoading = ref(false)
 const createRoomForm = reactive({
   name: '',
   description: '',
-  password: ''
+  password: '',
+  room_type: 'chat' as 'chat' | 'karaoke'
 })
 
 const handleCreateRoom = () => {
@@ -1047,6 +1074,7 @@ const resetCreateRoomForm = () => {
   createRoomForm.name = ''
   createRoomForm.description = ''
   createRoomForm.password = ''
+  createRoomForm.room_type = 'chat'
 }
 
 const submitCreateRoom = async () => {
@@ -1060,6 +1088,7 @@ const submitCreateRoom = async () => {
     const params: CreateRoomParams = {
       name: createRoomForm.name.trim(),
       description: createRoomForm.description.trim(),
+      room_type: KARAOKE_ENABLED ? createRoomForm.room_type : 'chat',
     }
 
     if (createRoomForm.password.trim()) {
@@ -1069,10 +1098,16 @@ const submitCreateRoom = async () => {
     const result = await createRoom(params)
     if (result.code === 0) {
       message.success('房间创建成功')
+      const createdId = Number(result.data?.id || 0)
       createRoomVisible.value = false
       resetCreateRoomForm()
       // 刷新房间列表
       await loadUserRooms()
+      // 新建的是 K 歌房：直接进入，省掉再点一次
+      const created = roomList.value.find((r: any) => Number(r.id) === createdId)
+      if (created && created.room_type === 'karaoke') {
+        await handleSelectRoom(created)
+      }
     } else {
       message.error(result.msg || '创建房间失败')
     }
@@ -1160,6 +1195,11 @@ const handleSelectRoom = async (room: any) => {
 
   const roomId = typeof room.id === 'string' ? parseInt(room.id) : room.id
 
+  // 离开旧房间前先退出 K 歌房麦位
+  if (currentRoom.value?.id && currentRoom.value.id !== roomId) {
+    karaokeStore.exitRoom()
+  }
+
   // 切换房间：重置一起听本地状态，避免上个房间的面板/邀请残留（跨房间泄漏）
   if (currentRoom.value?.id && currentRoom.value.id !== roomId) {
     listenStore.reset()
@@ -1186,7 +1226,9 @@ const handleSelectRoom = async (room: any) => {
     id: roomId,
     totalUsers: 0,
     onlineUsers: 0,
-    isPrivate: room.private === 1
+    isPrivate: room.private === 1,
+    roomType: room.room_type === 'karaoke' ? 'karaoke' : 'chat',
+    isKaraoke: room.room_type === 'karaoke'
   }
 
   localStorage.setItem('currentRoomId', String(roomId))
@@ -1259,6 +1301,13 @@ const handleSelectRoom = async (room: any) => {
     totalUsers: currentRoom.value.totalUsers,
     isPrivate: room.private === 1
   })
+
+  // K 歌房暂时停用：所有 K 歌入口隐藏，存量 K 歌房按普通聊天房处理
+  if (KARAOKE_ENABLED && room.room_type === 'karaoke') {
+    karaokeStore.enterRoom(roomId)
+  } else {
+    karaokeStore.exitRoom()
+  }
 
   // 更新软删除消息数量（仅管理员需要）
   if (userStore.isAdmin) {
@@ -1438,7 +1487,8 @@ const handleScrollToNewMessage = () => {
 }
 
 // 语音通话：从消息菜单发起
-const handleVoiceCall = async (payload: { userId: number; nickname: string }) => {
+const handleVoiceCall = async (payload: { userId: number; nickname: string; avatar?: string }) => {
+  handleCancelRecording()
   if (!wsStore.isAuthed) {
     message.warning('连接尚未就绪，请稍后再试')
     return
@@ -1447,11 +1497,12 @@ const handleVoiceCall = async (payload: { userId: number; nickname: string }) =>
     message.warning('不能呼叫自己')
     return
   }
-  await voiceCallStore.startCall(payload.userId, payload.nickname)
+  await voiceCallStore.startCall(payload.userId, payload.nickname, payload.avatar)
 }
 
 // 语音通话：从附件面板发起（房间内选在线用户）
 const handleAttachVoiceCall = async () => {
+  handleCancelRecording()
   if (!wsStore.isAuthed) {
     message.warning('连接尚未就绪，请稍后再试')
     return
@@ -1459,14 +1510,14 @@ const handleAttachVoiceCall = async () => {
   const me = userStore.userInfo?.id
   const users = (wsStore.onlineUsers || [])
     .filter((u: any) => Number(u.user_id) !== Number(me))
-    .map((u: any) => ({ userId: Number(u.user_id), nickname: u.nick_name || u.nickname || '用户' }))
+    .map((u: any) => ({ userId: Number(u.user_id), nickname: u.nick_name || u.nickname || '用户', avatar: u.avatar || '' }))
 
   if (users.length === 0) {
     message.warning('房间内没有其他在线用户')
     return
   }
   // 房间里只有一个人可呼 → 直接拨
-  await voiceCallStore.startCall(users[0].userId, users[0].nickname)
+  await voiceCallStore.startCall(users[0].userId, users[0].nickname, users[0].avatar)
 }
 
 // 一起听：从音频播放器发起同步邀请
@@ -1932,7 +1983,7 @@ const handleSendVideo = async (file: File) => {
   }
 }
 
-const handleSendAudio = async (file: File) => {
+const handleSendAudio = async (file: File, recordedDuration = 0) => {
   if (!currentRoom.value?.id) {
     message.warning('请先选择房间')
     return
@@ -1962,7 +2013,7 @@ const handleSendAudio = async (file: File) => {
     username: userStore.userInfo?.nick_name || '我',
     status: 'sending',
     audioUrl: tempAudioUrl,
-    audioDuration: 0,
+    audioDuration: recordedDuration,
     audioName: file.name,
     isNew: true,
     animationKey: `anim-${tempId}`
@@ -1994,7 +2045,7 @@ const handleSendAudio = async (file: File) => {
 
   try {
     // 上传音频
-    const result = await sendAudioMessage(currentRoom.value.id, file)
+    const result = await sendAudioMessage(currentRoom.value.id, file, recordedDuration)
 
     // 清除进度模拟
     clearInterval(progressInterval)
@@ -2004,7 +2055,7 @@ const handleSendAudio = async (file: File) => {
     if (result.code === 0 && result.data) {
       // 获取音频路径
       const audioUrl = result.data.audioUrl || result.data.audio_url || result.data.content || result.data.text || ''
-      const audioDuration = result.data.audioDuration || result.data.audio_duration || 0
+      const audioDuration = result.data.audioDuration || result.data.audio_duration || recordedDuration
       const audioName = result.data.audioName || result.data.audio_name || file.name
 
       // 拼接完整URL
@@ -2210,91 +2261,308 @@ let mediaRecorder: MediaRecorder | null = null
 let recordedChunks: BlobPart[] = []
 let recordStream: MediaStream | null = null
 let recordCancelled = false
+let recordWanted = false
+let recordStopping = false
+let recordSessionBoosted = false
+let recordRequestId = 0
+let recordTimer: ReturnType<typeof setInterval> | null = null
+let recordAudioCtx: AudioContext | null = null
+let recordAnalyser: AnalyserNode | null = null
+let recordLevelRaf = 0
+let recordLevelSum = 0
+let recordLevelFrames = 0
+let recordLevelMax = 0
+let recordStartedAt = 0
+let recordStoppedAt = 0
+let recordMicPending = false
+
+const recordLevel = ref(0)
+const recordSeconds = ref(0)
+const recordReady = ref(false)
+const recordActive = ref(false)
 
 // 选一个浏览器支持的音频编码
 const pickAudioMime = (): string => {
   if (typeof MediaRecorder === 'undefined') return ''
-  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/ogg']
+  const candidates = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/ogg']
   for (const t of candidates) {
     if (MediaRecorder.isTypeSupported?.(t)) return t
   }
   return ''
 }
 
+/** 在触摸事件里同步创建 AudioContext，iOS 才允许它出声/采样 */
+const ensureRecordAudioCtx = (): AudioContext | null => {
+  if (recordAudioCtx) return recordAudioCtx
+  try {
+    const Ctx = window.AudioContext || (window as any).webkitAudioContext
+    if (!Ctx) return null
+    recordAudioCtx = new Ctx()
+    return recordAudioCtx
+  } catch {
+    return null
+  }
+}
+
+const stopRecordMeter = () => {
+  if (recordLevelRaf) {
+    cancelAnimationFrame(recordLevelRaf)
+    recordLevelRaf = 0
+  }
+  if (recordTimer) {
+    clearInterval(recordTimer)
+    recordTimer = null
+  }
+  try {
+    recordAnalyser?.disconnect()
+  } catch {}
+  recordAnalyser = null
+  if (recordAudioCtx) {
+    try {
+      recordAudioCtx.close()
+    } catch {}
+    recordAudioCtx = null
+  }
+  recordLevel.value = 0
+}
+
+const startRecordMeter = (stream: MediaStream) => {
+  const ctx = ensureRecordAudioCtx()
+  if (!ctx) return
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {})
+  try {
+    const source = ctx.createMediaStreamSource(stream)
+    recordAnalyser = ctx.createAnalyser()
+    recordAnalyser.fftSize = 512
+    recordAnalyser.smoothingTimeConstant = 0.5
+    const sink = ctx.createGain()
+    sink.gain.value = 0
+    source.connect(recordAnalyser)
+    recordAnalyser.connect(sink)
+    sink.connect(ctx.destination)
+    const data = new Uint8Array(512)
+    let last = 0
+    let lastResume = 0
+    const tick = (ts: number) => {
+      recordLevelRaf = requestAnimationFrame(tick)
+      if (ctx.state === 'suspended' && ts - lastResume > 1000) {
+        lastResume = ts
+        ctx.resume().catch(() => {})
+      }
+      if (ts - last < 66) return
+      last = ts
+      recordAnalyser?.getByteTimeDomainData(data)
+      let sum = 0
+      for (let i = 0; i < data.length; i++) {
+        const v = (data[i] - 128) / 128
+        sum += v * v
+      }
+      const rms = Math.sqrt(sum / data.length)
+      const level = Math.min(1, rms * 5)
+      recordLevel.value = level
+      recordLevelSum += level
+      recordLevelFrames++
+      recordLevelMax = Math.max(recordLevelMax, level)
+    }
+    recordLevelRaf = requestAnimationFrame(tick)
+  } catch {}
+}
+
+const stopRecordStream = () => {
+  recordStream?.getTracks().forEach((t) => t.stop())
+  recordStream = null
+  recordReady.value = false
+  recordActive.value = false
+}
+
+const releaseRecordSession = () => {
+  restoreAudioSession(recordSessionBoosted)
+  recordSessionBoosted = false
+}
+
+const micErrorText = (e: any): string => {
+  const name = e?.name || ''
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return '麦克风权限被拒绝：iPhone 设置 → Safari → 麦克风 → 允许'
+  }
+  if (name === 'InvalidStateError') return '麦克风被系统音频会话占用，请刷新页面后重试'
+  if (name === 'NotFoundError') return '未检测到麦克风设备'
+  if (name === 'NotReadableError') return '麦克风被其他程序占用'
+  return '无法访问麦克风，请检查权限'
+}
+
 const handleStartRecording = async () => {
   if (isInputDisabled.value) return
   if (!currentRoom.value?.id) return
+  if (voiceCallStore.isBusy) {
+    message.info('通话期间请直接讲话，结束通话后可发送语音')
+    return
+  }
+  if (recordStopping) return
+  if (recordMicPending) {
+    message.info('正在打开麦克风，请稍候再按住说话')
+    return
+  }
+  if (recordWanted) return
   if (mediaRecorder && mediaRecorder.state === 'recording') return
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
     message.error('当前浏览器不支持录音')
     return
   }
+
+  const requestId = ++recordRequestId
+  recordWanted = true
+  recordActive.value = true
+  recordCancelled = false
+  recordReady.value = false
+  recordSeconds.value = 0
+  recordLevelSum = 0
+  recordLevelFrames = 0
+  recordLevelMax = 0
+  // 必须在触摸同步阶段建好，iOS 上异步创建的 AudioContext 会一直 suspended
+  ensureRecordAudioCtx()
+
+  recordMicPending = true
   try {
-    recordStream = await navigator.mediaDevices.getUserMedia({ audio: true })
-  } catch {
-    message.error('无法访问麦克风，请检查权限')
+    const req = await requestMicStream({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    })
+    if (requestId !== recordRequestId || !recordWanted) {
+      // 权限弹窗期间用户已经松手/取消
+      req.stream.getTracks().forEach((t) => t.stop())
+      restoreAudioSession(req.boosted)
+      if (requestId === recordRequestId) {
+        message.info('麦克风已就绪，请重新按住说话')
+      }
+      return
+    }
+    recordStream = req.stream
+    recordSessionBoosted = req.boosted
+  } catch (e: any) {
+    if (requestId !== recordRequestId) return
+    message.error(micErrorText(e), 6)
+    void reportMicDiagnostic(
+      'voice-record-failed',
+      `action: getUserMedia\nerror: ${e?.name}: ${e?.message || ''}\naudioSession: ${audioSessionType()}\nua: ${navigator.userAgent}`,
+      e
+    )
+    recordWanted = false
+    stopRecordMeter()
+    recordActive.value = false
     return
+  } finally {
+    recordMicPending = false
   }
 
+  recordReady.value = true
   recordedChunks = []
-  recordCancelled = false
   const mimeType = pickAudioMime()
   try {
     mediaRecorder = mimeType ? new MediaRecorder(recordStream, { mimeType }) : new MediaRecorder(recordStream)
   } catch {
-    mediaRecorder = new MediaRecorder(recordStream)
+    message.error('当前浏览器无法启动录音')
+    recordWanted = false
+    stopRecordMeter()
+    stopRecordStream()
+    releaseRecordSession()
+    return
   }
 
   mediaRecorder.ondataavailable = (ev) => {
     if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data)
   }
   mediaRecorder.onstop = () => {
+    recordStopping = false
     const chunks = recordedChunks
     recordedChunks = []
+    const duration = Math.max(0, ((recordStoppedAt || Date.now()) - recordStartedAt) / 1000)
+    const type = mediaRecorder?.mimeType || mimeType || 'audio/webm'
+    mediaRecorder = null
+    const trackLabel = recordStream?.getAudioTracks()[0]?.label || 'unknown'
+    stopRecordMeter()
     stopRecordStream()
-    if (recordCancelled) return
+    releaseRecordSession()
+    if (recordCancelled) {
+      recordCancelled = false
+      return
+    }
     if (!chunks.length) return
 
-    const type = mediaRecorder?.mimeType || mimeType || 'audio/webm'
     const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm'
     const blob = new Blob(chunks, { type })
-    if (blob.size < 1000) {
+    if (duration < 0.5 || blob.size < 1000) {
       message.warning('录音太短了')
       return
     }
+    const avgLevel = recordLevelFrames ? recordLevelSum / recordLevelFrames : 0
+    void reportMicDiagnostic(
+      'voice-record-stats',
+      `mime: ${type}\nbytes: ${blob.size}\nduration: ${duration}s\nlevel: avg=${avgLevel.toFixed(2)} max=${recordLevelMax.toFixed(2)}\naudioSession: ${audioSessionType()}\ntrack: ${trackLabel}`
+    )
     const file = new File([blob], `语音_${Date.now()}.${ext}`, { type })
-    void handleSendAudio(file)
+    void handleSendAudio(file, duration)
+  }
+
+  mediaRecorder.onerror = () => {
+    message.error('录音中断，请重新按住说话')
+    handleCancelRecording()
   }
 
   try {
     mediaRecorder.start()
   } catch {
     message.error('录音启动失败')
+    recordWanted = false
+    stopRecordMeter()
     stopRecordStream()
+    releaseRecordSession()
+    return
   }
-}
 
-const stopRecordStream = () => {
-  recordStream?.getTracks().forEach((t) => t.stop())
-  recordStream = null
+  recordStartedAt = Date.now()
+  recordStoppedAt = 0
+  recordTimer = setInterval(() => {
+    recordSeconds.value = Math.floor((Date.now() - recordStartedAt) / 1000)
+    if (recordSeconds.value >= 60) handleStopRecording()
+  }, 200)
+  startRecordMeter(recordStream)
 }
 
 const handleStopRecording = () => {
+  recordWanted = false
+  recordActive.value = false
   if (mediaRecorder && mediaRecorder.state === 'recording') {
+    recordStopping = true
+    recordStoppedAt = Date.now()
     mediaRecorder.stop()
   } else {
+    stopRecordMeter()
     stopRecordStream()
+    releaseRecordSession()
   }
 }
 
 const handleCancelRecording = () => {
+  recordWanted = false
+  recordActive.value = false
   recordCancelled = true
+  recordRequestId++
   if (mediaRecorder && mediaRecorder.state === 'recording') {
+    recordStopping = true
+    recordStoppedAt = Date.now()
     mediaRecorder.stop()
   } else {
+    stopRecordMeter()
     stopRecordStream()
+    releaseRecordSession()
   }
 }
+
+watch(() => voiceCallStore.isBusy, (busy) => { if (busy) handleCancelRecording() })
+watch(() => currentRoom.value?.id, () => handleCancelRecording())
+const handleRecordVisibility = () => { if (document.hidden) handleCancelRecording() }
+onMounted(() => document.addEventListener('visibilitychange', handleRecordVisibility))
+onUnmounted(() => document.removeEventListener('visibilitychange', handleRecordVisibility))
 
 // ==================== 失败消息重发 ====================
 const handleResendMessage = (msg: ChatMessageItem) => {
@@ -2316,7 +2584,7 @@ const handleResendMessage = (msg: ChatMessageItem) => {
   }
   if (msg.type === 'audio' && msg.audioUrl) {
     refetchFileFromUrl(msg.audioUrl, msg.audioName)
-      .then((file) => file && handleSendAudio(file))
+      .then((file) => file && handleSendAudio(file, msg.audioDuration || 0))
       .catch(() => message.error('语音重发失败：无法读取原文件'))
     return
   }

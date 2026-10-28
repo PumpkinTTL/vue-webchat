@@ -158,10 +158,11 @@ export function sendVideoMessage(roomId: number, video: File) {
 /**
  * 发送音频消息
  */
-export function sendAudioMessage(roomId: number, audio: File) {
+export function sendAudioMessage(roomId: number, audio: File, duration = 0) {
   const formData = new FormData()
   formData.append('room_id', String(roomId))
   formData.append('audio', audio)
+  if (Number.isFinite(duration) && duration > 0) formData.append('duration', String(duration))
 
   return request<SendMessageResponse>({
     url: '/message/sendAudio',

@@ -1,5 +1,18 @@
 <template>
   <div class="input-section">
+    <!-- 录音实时反馈：计时 + 麦克风电平 -->
+    <div v-if="isRecording" class="recording-bar">
+      <span class="rec-dot" />
+      <span class="rec-time">{{ formatDuration(recordingSeconds) }}</span>
+      <span class="rec-wave" aria-hidden="true">
+        <i v-for="i in 16" :key="i" :style="{ transform: `scaleY(${waveScale(i)})` }" />
+      </span>
+      <span class="rec-hint">{{ !recordingReady ? '正在打开麦克风…' : cancelArmed ? '松开取消发送' : '松开发送，上滑取消' }}</span>
+    </div>
+    <div v-if="isRecording" class="record-cancel" :class="{ 'is-armed': cancelArmed }" role="status">
+      {{ cancelArmed ? '松开取消发送' : '↖ 上滑取消发送' }}
+    </div>
+
     <!-- 图片预览 -->
     <Transition name="preview-slide">
       <div v-if="imagePreview" class="upload-preview">
@@ -108,28 +121,45 @@
         <!-- 语音按钮 -->
         <button 
           class="tool-btn"
-          :class="{ 'recording': isRecording }"
-          @mousedown="startRecording"
-          @mouseup="stopRecording"
-          @mouseleave="cancelRecording"
-          @touchstart.prevent="startRecording"
-          @touchend.prevent="stopRecording"
+          :class="{ 'voice-mode': voiceMode }"
+          @click="toggleVoiceMode"
           :disabled="disabled"
-          :title="isRecording ? '松开发送' : '按住说话'"
+          :title="voiceMode ? '切换键盘输入' : '切换语音输入'"
+          :aria-label="voiceMode ? '切换键盘输入' : '切换语音输入'"
+          :aria-pressed="voiceMode"
         >
-          <svg v-if="!isRecording" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+          <svg v-if="!voiceMode" viewBox="0 0 24 24" fill="none" stroke="currentColor">
             <path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
             <path d="M19 10v2a7 7 0 01-14 0v-2M12 19v4M8 23h8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-          <svg v-else viewBox="0 0 24 24" fill="currentColor">
-            <rect x="6" y="6" width="12" height="12" rx="2"/>
+          <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="5" width="20" height="14" rx="2" />
+            <path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M7 16h10" stroke-linecap="round" />
           </svg>
         </button>
       </div>
 
       <!-- 输入区域 -->
       <div class="input-wrapper">
+        <button
+          v-if="voiceMode"
+          class="voice-input"
+          :class="{ 'is-recording': isRecording, 'is-cancelling': cancelArmed }"
+          type="button"
+          :disabled="disabled"
+          @pointerdown="startRecording"
+          @pointermove="moveRecording"
+          @pointerup="stopRecording"
+          @pointercancel="cancelRecording"
+          @lostpointercapture="cancelRecording"
+          @contextmenu.prevent
+          @keydown.space.prevent="startKeyboardRecording"
+          @keyup.space.prevent="finishRecording(false)"
+          @keydown.esc.prevent="finishRecording(true)"
+          @blur="cancelRecording"
+        >{{ isRecording ? (cancelArmed ? '松开取消发送' : recordingReady ? '松开发送' : '正在打开麦克风…') : '按住说话' }}</button>
         <input
+          v-else
           ref="inputRef"
           v-model="inputText"
           type="text"
@@ -145,6 +175,7 @@
 
         <!-- 表情按钮（在输入框内） -->
         <button
+          v-if="!voiceMode"
           class="emoji-btn"
           @click.stop="toggleEmojiPicker"
           :disabled="disabled"
@@ -160,6 +191,7 @@
       <!-- 发送按钮 -->
       <button 
         class="send-btn"
+        v-if="!voiceMode"
         :disabled="!canSend || disabled"
         @click="handleSend"
       >
@@ -332,7 +364,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, nextTick } from 'vue'
+import { ref, computed, nextTick, watch, onBeforeUnmount } from 'vue'
 import { getVideoDuration, formatDuration, validateVideoFile } from '@/utils/video'
 import { getAudioDuration, validateAudioFile } from '@/utils/audio'
 import { message } from 'ant-design-vue'
@@ -357,6 +389,10 @@ interface Props {
   isAdmin?: boolean
   currentRoom?: any
   deletedCount?: number
+  recordingLevel?: number
+  recordingSeconds?: number
+  recordingReady?: boolean
+  recordingActive?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -365,7 +401,11 @@ const props = withDefaults(defineProps<Props>(), {
   replyTo: null,
   isAdmin: false,
   currentRoom: null,
-  deletedCount: 0
+  deletedCount: 0,
+  recordingLevel: 0,
+  recordingSeconds: 0,
+  recordingReady: false,
+  recordingActive: false
 })
 
 const emit = defineEmits<{
@@ -389,7 +429,12 @@ const emit = defineEmits<{
 const inputText = ref('')
 const showAttachMenu = ref(false)
 const showEmojiPicker = ref(false)
-const isRecording = ref(false)
+const voiceMode = ref(false)
+const isRecording = computed(() => props.recordingActive)
+const cancelArmed = ref(false)
+let recordPointer: number | null = null
+let recordOrigin = { x: 0, y: 0 }
+let keyboardRecording = false
 
 // 图片预览相关
 const imagePreview = ref('')
@@ -697,24 +742,64 @@ const handleAudioSelect = (e: Event) => {
 }
 
 // 录音相关
-const startRecording = () => {
-  if (props.disabled) return
-  isRecording.value = true
+const waveScale = (i: number) => {
+  const wave = 0.55 + 0.45 * Math.abs(Math.sin(i * 1.37 + props.recordingSeconds * 2.4))
+  const value = props.recordingLevel * wave
+  return Math.max(0.12, Math.min(1, 0.12 + value * 0.88))
+}
+
+const toggleVoiceMode = () => {
+  finishRecording(true)
+  voiceMode.value = !voiceMode.value
+  showEmojiPicker.value = false
+  closeAttachMenu()
+  if (!voiceMode.value) focusInput()
+}
+
+const startRecording = (event: PointerEvent) => {
+  if (props.disabled || recordPointer !== null || isRecording.value || (event.pointerType === 'mouse' && event.button !== 0)) return
+  event.preventDefault()
+  recordPointer = event.pointerId
+  recordOrigin = { x: event.clientX, y: event.clientY }
+  cancelArmed.value = false
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
   emit('startRecording')
 }
 
-const stopRecording = () => {
-  if (!isRecording.value) return
-  isRecording.value = false
-  emit('stopRecording')
+const moveRecording = (event: PointerEvent) => {
+  if (event.pointerId !== recordPointer) return
+  cancelArmed.value = event.clientY < recordOrigin.y - 48 || event.clientX < recordOrigin.x - 64
 }
 
-const cancelRecording = () => {
-  if (!isRecording.value) return
-  isRecording.value = false
-  emit('cancelRecording')
+const finishRecording = (cancel: boolean) => {
+  if (recordPointer === null && !keyboardRecording) return
+  recordPointer = null
+  keyboardRecording = false
+  cancelArmed.value = false
+  if (cancel) emit('cancelRecording')
+  else emit('stopRecording')
 }
 
+const stopRecording = (event: PointerEvent) => {
+  if (event.pointerId !== recordPointer) return
+  moveRecording(event)
+  finishRecording(cancelArmed.value)
+}
+const cancelRecording = () => finishRecording(true)
+const startKeyboardRecording = (event: KeyboardEvent) => {
+  if (event.repeat || props.disabled || isRecording.value) return
+  keyboardRecording = true
+  emit('startRecording')
+}
+watch(() => props.recordingActive, (active) => {
+  if (!active) {
+    recordPointer = null
+    keyboardRecording = false
+    cancelArmed.value = false
+  }
+})
+watch(() => props.disabled, (disabled) => { if (disabled) cancelRecording() })
+onBeforeUnmount(cancelRecording)
 // 取消引用
 const cancelReply = () => {
   emit('cancelReply')
@@ -758,6 +843,7 @@ defineExpose({
 // 变量已通过 vite.config.ts 全局导入
 
 .input-section {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -1040,10 +1126,9 @@ defineExpose({
     cursor: not-allowed;
   }
 
-  &.recording {
-    background: $danger-color;
-    color: white;
-    animation: recordingPulse 1s ease-in-out infinite;
+  &.voice-mode {
+    background: rgba($primary-color, 0.12);
+    color: $primary-color;
   }
 }
 
@@ -1076,15 +1161,6 @@ defineExpose({
     background: rgba($primary-color, 0.15);
     color: $primary-color;
     border-color: rgba($primary-color, 0.3);
-  }
-}
-
-@keyframes recordingPulse {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.7;
   }
 }
 
@@ -1554,6 +1630,134 @@ defineExpose({
 
   .menu-label {
     font-size: 11px;
+  }
+}
+
+// ==================== 录音实时反馈 ====================
+.voice-input {
+  width: 100%;
+  min-height: $spacing-2xl;
+  border: 1px solid $border-base;
+  border-radius: $border-radius-base;
+  background: $bg-color-page;
+  color: $text-primary;
+  font: inherit;
+  font-size: $font-size-sm;
+  font-weight: $font-weight-medium;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  cursor: pointer;
+  &.is-recording { background: rgba($primary-color, 0.12); color: $primary-color; }
+  &.is-cancelling { background: rgba($danger-color, 0.12); color: $danger-color; }
+}
+
+.record-cancel {
+  position: absolute;
+  bottom: calc(100% + #{$spacing-sm});
+  left: $spacing-md;
+  z-index: $z-index-popover;
+  padding: $spacing-md;
+  border: 1px solid $border-base;
+  border-radius: $border-radius-base;
+  background: $bg-color-elevated;
+  box-shadow: $box-shadow-sm;
+  color: $text-secondary;
+  font-size: $font-size-sm;
+  pointer-events: none;
+  &.is-armed { color: $danger-color; border-color: $danger-color; }
+}
+:global(.dark-mode) .voice-input {
+  background: $bg-color-page-dark;
+  border-color: $border-base-dark;
+  color: $text-primary-dark;
+  &.is-recording { background: rgba($primary-color, 0.2); color: $primary-light; }
+  &.is-cancelling { background: rgba($danger-color, 0.2); color: $danger-color; }
+}
+:global(.dark-mode) .record-cancel {
+  background: $bg-color-elevated-dark;
+  border-color: $border-base-dark;
+  color: $text-secondary-dark;
+  &.is-armed { color: $danger-color; border-color: $danger-color; }
+}
+
+.recording-bar {
+  display: flex;
+  align-items: center;
+  gap: $spacing-sm;
+  padding: $spacing-sm $spacing-md;
+  margin-bottom: $spacing-sm;
+  border: 1px solid rgba($danger-color, 0.28);
+  border-radius: $border-radius-base;
+  background: rgba($danger-color, 0.06);
+}
+
+.rec-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: $danger-color;
+  animation: rec-dot-pulse 1.2s ease-in-out infinite;
+}
+
+.rec-time {
+  flex-shrink: 0;
+  min-width: 38px;
+  font-size: $font-size-xs;
+  color: $text-primary;
+  font-variant-numeric: tabular-nums;
+}
+
+.rec-wave {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+  overflow: hidden;
+
+  i {
+    flex: 1;
+    height: 100%;
+    border-radius: 2px;
+    background: $danger-color;
+    opacity: 0.55;
+    transform: scaleY(0.12);
+    transform-origin: center;
+    transition: transform 90ms linear;
+  }
+}
+
+.rec-hint {
+  flex-shrink: 0;
+  font-size: $font-size-xs;
+  color: $text-tertiary;
+}
+
+@keyframes rec-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+
+:global(.dark-mode) {
+  .recording-bar {
+    border-color: rgba($danger-color, 0.35);
+    background: rgba($danger-color, 0.12);
+  }
+
+  .rec-time {
+    color: $text-primary-dark;
+  }
+
+  .rec-hint {
+    color: $text-tertiary-dark;
   }
 }
 </style>

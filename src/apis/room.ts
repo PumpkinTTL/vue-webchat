@@ -10,6 +10,7 @@ export interface Room {
   private?: number
   password?: string
   owner_id?: number
+  room_type?: 'chat' | 'karaoke'
   lock?: number
   status?: number
   create_time?: string
@@ -19,6 +20,7 @@ export interface CreateRoomParams {
   name: string
   description?: string
   password?: string
+  room_type?: 'chat' | 'karaoke'
 }
 
 export interface JoinRoomParams {

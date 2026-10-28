@@ -19,6 +19,7 @@ import type {
   IntimacyResetResponse,
   ErrorResponse,
   IntimacyInfo,
+  ProfileUpdatedResponse,
   ListenInvitedResponse,
   ListenStartedResponse,
   ListenDeclinedResponse,
@@ -31,7 +32,31 @@ import type {
   VoiceSignalResponse,
   VoiceEndedResponse,
   VoiceTimeoutResponse,
-  VoiceBusyResponse
+  VoiceBusyResponse,
+  KaraokeInvitedResponse,
+  KaraokeAcceptedResponse,
+  KaraokeDeclinedResponse,
+  KaraokeStartResponse,
+  KaraokeSyncAckResponse,
+  KaraokePausedResponse,
+  KaraokeResumedResponse,
+  KaraokeSeekedResponse,
+  KaraokeEndedResponse,
+  KaraokeReadyStateResponse,
+  KaraokeStateResponse,
+  KaraokeErrorResponse,
+  KaraokeRoomStateResponse,
+  KaraokePeerReadyResponse,
+  KaraokePeerLeftResponse,
+  KaraokeRoomMicResponse,
+  KaraokeRoomSignalResponse,
+  KaraokeRoomSongResponse,
+  KaraokeRoomStartResponse,
+  KaraokeRoomPausedResponse,
+  KaraokeRoomResumedResponse,
+  KaraokeRoomSeekedResponse,
+  KaraokeRoomEndedResponse,
+  KaraokeRoomScoreResponse
 } from '@/types/websocket'
 import { getToken } from '@/utils/storage'
 
@@ -144,6 +169,34 @@ export const useWebSocketStore = defineStore('websocket', () => {
   let onVoiceTimeout: ((data: VoiceTimeoutResponse) => void) | null = null
   let onVoiceBusy: ((data: VoiceBusyResponse) => void) | null = null
   let onVoiceError: ((msg: string) => void) | null = null
+
+  // K 歌回调
+  let onKaraokeInvited: ((data: KaraokeInvitedResponse) => void) | null = null
+  let onKaraokeAccepted: ((data: KaraokeAcceptedResponse) => void) | null = null
+  let onKaraokeDeclined: ((data: KaraokeDeclinedResponse) => void) | null = null
+  let onKaraokeStart: ((data: KaraokeStartResponse) => void) | null = null
+  let onKaraokeSyncAck: ((data: KaraokeSyncAckResponse) => void) | null = null
+  let onKaraokePaused: ((data: KaraokePausedResponse) => void) | null = null
+  let onKaraokeResumed: ((data: KaraokeResumedResponse) => void) | null = null
+  let onKaraokeSeeked: ((data: KaraokeSeekedResponse) => void) | null = null
+  let onKaraokeEnded: ((data: KaraokeEndedResponse) => void) | null = null
+  let onKaraokeReadyState: ((data: KaraokeReadyStateResponse) => void) | null = null
+  let onKaraokeState: ((data: KaraokeStateResponse) => void) | null = null
+  let onKaraokeError: ((data: KaraokeErrorResponse) => void) | null = null
+
+  // K 歌房（房间类型）回调
+  let onKaraokeRoomState: ((data: KaraokeRoomStateResponse) => void) | null = null
+  let onKaraokePeerReady: ((data: KaraokePeerReadyResponse) => void) | null = null
+  let onKaraokePeerLeft: ((data: KaraokePeerLeftResponse) => void) | null = null
+  let onKaraokeRoomMic: ((data: KaraokeRoomMicResponse) => void) | null = null
+  let onKaraokeRoomSignal: ((data: KaraokeRoomSignalResponse) => void) | null = null
+  let onKaraokeRoomSong: ((data: KaraokeRoomSongResponse) => void) | null = null
+  let onKaraokeRoomStart: ((data: KaraokeRoomStartResponse) => void) | null = null
+  let onKaraokeRoomPaused: ((data: KaraokeRoomPausedResponse) => void) | null = null
+  let onKaraokeRoomResumed: ((data: KaraokeRoomResumedResponse) => void) | null = null
+  let onKaraokeRoomSeeked: ((data: KaraokeRoomSeekedResponse) => void) | null = null
+  let onKaraokeRoomEnded: ((data: KaraokeRoomEndedResponse) => void) | null = null
+  let onKaraokeRoomScore: ((data: KaraokeRoomScoreResponse) => void) | null = null
 
   // ==================== 核心方法 ====================
 
@@ -557,6 +610,81 @@ export const useWebSocketStore = defineStore('websocket', () => {
     return send({ type: 'voice_end' })
   }
 
+  // ==================== K 歌：发送 ====================
+
+  function karaokeInvite(targetUserId: number, song: any) {
+    return send({ type: 'karaoke_invite', target_user_id: targetUserId, song })
+  }
+  function karaokeAccept() {
+    return send({ type: 'karaoke_accept' })
+  }
+  function karaokeDecline() {
+    return send({ type: 'karaoke_decline' })
+  }
+  function karaokeReady(leadMs = 3000, offsetMs = 0) {
+    return send({ type: 'karaoke_ready', lead_ms: leadMs, offset_ms: offsetMs })
+  }
+  function karaokeSync(t1: number) {
+    return send({ type: 'karaoke_sync', t1 })
+  }
+  function karaokePause(positionMs: number) {
+    return send({ type: 'karaoke_pause', position_ms: positionMs })
+  }
+  function karaokeResume(positionMs: number) {
+    return send({ type: 'karaoke_resume', position_ms: positionMs })
+  }
+  function karaokeSeek(positionMs: number) {
+    return send({ type: 'karaoke_seek', position_ms: positionMs })
+  }
+  function karaokeEnd(reason: 'hangup' | 'cancelled' = 'hangup') {
+    return send({ type: 'karaoke_end', reason })
+  }
+  function karaokeQueryState() {
+    return send({ type: 'karaoke_state' })
+  }
+
+  // ==================== K 歌房：发送 ====================
+
+  function karaokeRoomOpen() {
+    return send({ type: 'karaoke_room_open' })
+  }
+  function karaokeRoomQuery() {
+    return send({ type: 'karaoke_room_state' })
+  }
+  function karaokeRoomSeat(action: 'take' | 'leave', seat?: 1 | 2) {
+    return send({ type: 'karaoke_room_seat', action, seat })
+  }
+  function karaokeRoomMic(muted: boolean) {
+    return send({ type: 'karaoke_room_mic', muted })
+  }
+  function karaokeRoomSignal(toUserId: number, payload: any) {
+    return send({ type: 'karaoke_room_signal', to_user_id: toUserId, payload })
+  }
+  function karaokeRoomSong(songId: number) {
+    return send({ type: 'karaoke_room_song', song_id: songId })
+  }
+  function karaokeRoomReady(leadMs = 3000, offsetMs = 0) {
+    return send({ type: 'karaoke_room_ready', lead_ms: leadMs, offset_ms: offsetMs })
+  }
+  function karaokeRoomPause(positionMs: number) {
+    return send({ type: 'karaoke_room_pause', position_ms: positionMs })
+  }
+  function karaokeRoomResume(positionMs: number) {
+    return send({ type: 'karaoke_room_resume', position_ms: positionMs })
+  }
+  function karaokeRoomSeek(positionMs: number) {
+    return send({ type: 'karaoke_room_seek', position_ms: positionMs })
+  }
+  function karaokeRoomEnd() {
+    return send({ type: 'karaoke_room_end' })
+  }
+  function karaokeRoomScore(total: number, lines: number[]) {
+    return send({ type: 'karaoke_room_score', total, lines })
+  }
+  function karaokeRoomQueue(action: 'add' | 'next', songId?: number) {
+    return send({ type: 'karaoke_room_queue', action, song_id: songId })
+  }
+
   // ==================== 消息处理 ====================
 
   function handleMessage(data: ServerMessage) {
@@ -741,6 +869,80 @@ export const useWebSocketStore = defineStore('websocket', () => {
 
       case 'voice_busy':
         if (onVoiceBusy) onVoiceBusy(data)
+        break
+
+      case 'karaoke_invited':
+        if (onKaraokeInvited) onKaraokeInvited(data)
+        break
+      case 'karaoke_accepted':
+        if (onKaraokeAccepted) onKaraokeAccepted(data)
+        break
+      case 'karaoke_declined':
+        if (onKaraokeDeclined) onKaraokeDeclined(data)
+        break
+      case 'karaoke_start':
+        if (onKaraokeStart) onKaraokeStart(data)
+        break
+      case 'karaoke_sync_ack':
+        if (onKaraokeSyncAck) onKaraokeSyncAck(data)
+        break
+      case 'karaoke_paused':
+        if (onKaraokePaused) onKaraokePaused(data)
+        break
+      case 'karaoke_resumed':
+        if (onKaraokeResumed) onKaraokeResumed(data)
+        break
+      case 'karaoke_seeked':
+        if (onKaraokeSeeked) onKaraokeSeeked(data)
+        break
+      case 'karaoke_ended':
+        if (onKaraokeEnded) onKaraokeEnded(data)
+        break
+      case 'karaoke_ready_state':
+        if (onKaraokeReadyState) onKaraokeReadyState(data)
+        break
+      case 'karaoke_state':
+        if (onKaraokeState) onKaraokeState(data)
+        break
+      case 'karaoke_error':
+        if (onKaraokeError) onKaraokeError(data)
+        break
+
+      case 'karaoke_room_state':
+        if (onKaraokeRoomState) onKaraokeRoomState(data)
+        break
+      case 'karaoke_peer_ready':
+        if (onKaraokePeerReady) onKaraokePeerReady(data)
+        break
+      case 'karaoke_peer_left':
+        if (onKaraokePeerLeft) onKaraokePeerLeft(data)
+        break
+      case 'karaoke_room_mic':
+        if (onKaraokeRoomMic) onKaraokeRoomMic(data)
+        break
+      case 'karaoke_room_signal':
+        if (onKaraokeRoomSignal) onKaraokeRoomSignal(data)
+        break
+      case 'karaoke_room_song':
+        if (onKaraokeRoomSong) onKaraokeRoomSong(data)
+        break
+      case 'karaoke_room_start':
+        if (onKaraokeRoomStart) onKaraokeRoomStart(data)
+        break
+      case 'karaoke_room_paused':
+        if (onKaraokeRoomPaused) onKaraokeRoomPaused(data)
+        break
+      case 'karaoke_room_resumed':
+        if (onKaraokeRoomResumed) onKaraokeRoomResumed(data)
+        break
+      case 'karaoke_room_seeked':
+        if (onKaraokeRoomSeeked) onKaraokeRoomSeeked(data)
+        break
+      case 'karaoke_room_ended':
+        if (onKaraokeRoomEnded) onKaraokeRoomEnded(data)
+        break
+      case 'karaoke_room_score':
+        if (onKaraokeRoomScore) onKaraokeRoomScore(data)
         break
 
       case 'intimacy_start':
@@ -995,6 +1197,34 @@ export const useWebSocketStore = defineStore('websocket', () => {
   function setOnVoiceBusy(callback: typeof onVoiceBusy) { onVoiceBusy = callback }
   function setOnVoiceError(callback: typeof onVoiceError) { onVoiceError = callback }
 
+  // K 歌：事件注册
+  function setOnKaraokeInvited(cb: typeof onKaraokeInvited) { onKaraokeInvited = cb }
+  function setOnKaraokeAccepted(cb: typeof onKaraokeAccepted) { onKaraokeAccepted = cb }
+  function setOnKaraokeDeclined(cb: typeof onKaraokeDeclined) { onKaraokeDeclined = cb }
+  function setOnKaraokeStart(cb: typeof onKaraokeStart) { onKaraokeStart = cb }
+  function setOnKaraokeSyncAck(cb: typeof onKaraokeSyncAck) { onKaraokeSyncAck = cb }
+  function setOnKaraokePaused(cb: typeof onKaraokePaused) { onKaraokePaused = cb }
+  function setOnKaraokeResumed(cb: typeof onKaraokeResumed) { onKaraokeResumed = cb }
+  function setOnKaraokeSeeked(cb: typeof onKaraokeSeeked) { onKaraokeSeeked = cb }
+  function setOnKaraokeEnded(cb: typeof onKaraokeEnded) { onKaraokeEnded = cb }
+  function setOnKaraokeReadyState(cb: typeof onKaraokeReadyState) { onKaraokeReadyState = cb }
+  function setOnKaraokeState(cb: typeof onKaraokeState) { onKaraokeState = cb }
+  function setOnKaraokeError(cb: typeof onKaraokeError) { onKaraokeError = cb }
+
+  // K 歌房：事件注册
+  function setOnKaraokeRoomState(cb: typeof onKaraokeRoomState) { onKaraokeRoomState = cb }
+  function setOnKaraokePeerReady(cb: typeof onKaraokePeerReady) { onKaraokePeerReady = cb }
+  function setOnKaraokePeerLeft(cb: typeof onKaraokePeerLeft) { onKaraokePeerLeft = cb }
+  function setOnKaraokeRoomMic(cb: typeof onKaraokeRoomMic) { onKaraokeRoomMic = cb }
+  function setOnKaraokeRoomSignal(cb: typeof onKaraokeRoomSignal) { onKaraokeRoomSignal = cb }
+  function setOnKaraokeRoomSong(cb: typeof onKaraokeRoomSong) { onKaraokeRoomSong = cb }
+  function setOnKaraokeRoomStart(cb: typeof onKaraokeRoomStart) { onKaraokeRoomStart = cb }
+  function setOnKaraokeRoomPaused(cb: typeof onKaraokeRoomPaused) { onKaraokeRoomPaused = cb }
+  function setOnKaraokeRoomResumed(cb: typeof onKaraokeRoomResumed) { onKaraokeRoomResumed = cb }
+  function setOnKaraokeRoomSeeked(cb: typeof onKaraokeRoomSeeked) { onKaraokeRoomSeeked = cb }
+  function setOnKaraokeRoomEnded(cb: typeof onKaraokeRoomEnded) { onKaraokeRoomEnded = cb }
+  function setOnKaraokeRoomScore(cb: typeof onKaraokeRoomScore) { onKaraokeRoomScore = cb }
+
   /**
    * 广播自己的资料变更（昵称/头像），让同房间其他人也刷新
    */
@@ -1049,6 +1279,33 @@ export const useWebSocketStore = defineStore('websocket', () => {
     voiceSignal,
     voiceEnd,
     
+    // K 歌：发送
+    karaokeInvite,
+    karaokeAccept,
+    karaokeDecline,
+    karaokeReady,
+    karaokeSync,
+    karaokePause,
+    karaokeResume,
+    karaokeSeek,
+    karaokeEnd,
+    karaokeQueryState,
+
+    // K 歌房：发送
+    karaokeRoomOpen,
+    karaokeRoomQuery,
+    karaokeRoomSeat,
+    karaokeRoomMic,
+    karaokeRoomSignal,
+    karaokeRoomSong,
+    karaokeRoomReady,
+    karaokeRoomPause,
+    karaokeRoomResume,
+    karaokeRoomSeek,
+    karaokeRoomEnd,
+    karaokeRoomScore,
+    karaokeRoomQueue,
+    
     // 事件注册
     setOnMessage,
     setOnUserJoined,
@@ -1081,6 +1338,32 @@ export const useWebSocketStore = defineStore('websocket', () => {
     setOnVoiceTimeout,
     setOnVoiceBusy,
     setOnVoiceError,
-    setOnListenState
+    
+    // K 歌：事件注册
+    setOnKaraokeInvited,
+    setOnKaraokeAccepted,
+    setOnKaraokeDeclined,
+    setOnKaraokeStart,
+    setOnKaraokeSyncAck,
+    setOnKaraokePaused,
+    setOnKaraokeResumed,
+    setOnKaraokeSeeked,
+    setOnKaraokeEnded,
+    setOnKaraokeReadyState,
+    setOnKaraokeState,
+    setOnKaraokeError,
+    // K 歌房：事件注册
+    setOnKaraokeRoomState,
+    setOnKaraokePeerReady,
+    setOnKaraokePeerLeft,
+    setOnKaraokeRoomMic,
+    setOnKaraokeRoomSignal,
+    setOnKaraokeRoomSong,
+    setOnKaraokeRoomStart,
+    setOnKaraokeRoomPaused,
+    setOnKaraokeRoomResumed,
+    setOnKaraokeRoomSeeked,
+    setOnKaraokeRoomEnded,
+    setOnKaraokeRoomScore
   }
 })

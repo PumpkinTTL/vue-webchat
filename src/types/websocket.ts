@@ -175,6 +175,7 @@ export interface VoiceAcceptedResponse {
   type: 'voice_accepted'
   by_user_id: number
   by_nickname: string
+  by_avatar?: string
 }
 
 export interface VoiceDeclinedResponse {
@@ -233,6 +234,29 @@ export type ClientMessage =
   | VoiceDeclineMessage
   | VoiceSignalMessage
   | VoiceEndMessage
+  | KaraokeInviteMessage
+  | KaraokeAcceptMessage
+  | KaraokeDeclineMessage
+  | KaraokeReadyMessage
+  | KaraokeSyncMessage
+  | KaraokePauseMessage
+  | KaraokeResumeMessage
+  | KaraokeSeekMessage
+  | KaraokeEndMessage
+  | KaraokeStateMessage
+  | KaraokeRoomOpenMessage
+  | KaraokeRoomStateMessage
+  | KaraokeRoomSeatMessage
+  | KaraokeRoomMicMessage
+  | KaraokeRoomSignalMessage
+  | KaraokeRoomSongMessage
+  | KaraokeRoomReadyMessage
+  | KaraokeRoomPauseMessage
+  | KaraokeRoomResumeMessage
+  | KaraokeRoomSeekMessage
+  | KaraokeRoomEndMessage
+  | KaraokeRoomScoreMessage
+  | KaraokeRoomQueueMessage
   | PingMessage
 
 // ==================== 服务端推送的消息 ====================
@@ -497,6 +521,30 @@ export type ServerMessage =
   | VoiceEndedResponse
   | VoiceTimeoutResponse
   | VoiceBusyResponse
+  | KaraokeInvitedResponse
+  | KaraokeAcceptedResponse
+  | KaraokeDeclinedResponse
+  | KaraokeStartResponse
+  | KaraokeSyncAckResponse
+  | KaraokePausedResponse
+  | KaraokeResumedResponse
+  | KaraokeSeekedResponse
+  | KaraokeEndedResponse
+  | KaraokeReadyStateResponse
+  | KaraokeStateResponse
+  | KaraokeErrorResponse
+  | KaraokeRoomStateResponse
+  | KaraokePeerReadyResponse
+  | KaraokePeerLeftResponse
+  | KaraokeRoomMicResponse
+  | KaraokeRoomSignalResponse
+  | KaraokeRoomSongResponse
+  | KaraokeRoomStartResponse
+  | KaraokeRoomPausedResponse
+  | KaraokeRoomResumedResponse
+  | KaraokeRoomSeekedResponse
+  | KaraokeRoomEndedResponse
+  | KaraokeRoomScoreResponse
 
 // ==================== WebSocket 状态 ====================
 
@@ -510,4 +558,344 @@ export interface WebSocketState {
   // 亲密互动
   intimacyActive: boolean
   intimacyStartTime: number | null
+}
+
+// ==================== K 歌（客户端发） ====================
+
+export interface KaraokeInviteMessage {
+  type: 'karaoke_invite'
+  target_user_id: number
+  song: any
+}
+
+export interface KaraokeAcceptMessage {
+  type: 'karaoke_accept'
+}
+
+export interface KaraokeDeclineMessage {
+  type: 'karaoke_decline'
+}
+
+export interface KaraokeReadyMessage {
+  type: 'karaoke_ready'
+  lead_ms?: number
+  offset_ms?: number
+}
+
+export interface KaraokeSyncMessage {
+  type: 'karaoke_sync'
+  t1: number
+}
+
+export interface KaraokePauseMessage {
+  type: 'karaoke_pause'
+  position_ms: number
+}
+
+export interface KaraokeResumeMessage {
+  type: 'karaoke_resume'
+  position_ms: number
+}
+
+export interface KaraokeSeekMessage {
+  type: 'karaoke_seek'
+  position_ms: number
+}
+
+export interface KaraokeEndMessage {
+  type: 'karaoke_end'
+  reason?: 'hangup' | 'cancelled'
+}
+
+export interface KaraokeStateMessage {
+  type: 'karaoke_state'
+}
+
+// ==================== K 歌（服务端推送） ====================
+
+export interface KaraokeInvitedResponse {
+  type: 'karaoke_invited'
+  from_user_id: number
+  from_nickname: string
+  song: any
+}
+
+export interface KaraokeAcceptedResponse {
+  type: 'karaoke_accepted'
+  by_user_id: number
+  by_nickname: string
+}
+
+export interface KaraokeDeclinedResponse {
+  type: 'karaoke_declined'
+  by_user_id: number
+  by_nickname: string
+}
+
+export interface KaraokeStartResponse {
+  type: 'karaoke_start'
+  session_id: number
+  song: any
+  start_at: number
+  offset_ms: number
+  lead_ms: number
+  resync?: boolean
+}
+
+export interface KaraokeSyncAckResponse {
+  type: 'karaoke_sync_ack'
+  t1: number
+  t2: number
+  t3: number
+}
+
+export interface KaraokePausedResponse {
+  type: 'karaoke_paused'
+  position_ms: number
+  server_at: number
+  by_user_id: number
+}
+
+export interface KaraokeResumedResponse {
+  type: 'karaoke_resumed'
+  start_at: number
+  offset_ms: number
+  lead_ms: number
+}
+
+export interface KaraokeSeekedResponse {
+  type: 'karaoke_seeked'
+  start_at: number
+  offset_ms: number
+  by_user_id: number
+}
+
+export interface KaraokeEndedResponse {
+  type: 'karaoke_ended'
+  reason: string
+  by_user_id?: number
+  by_nickname?: string
+  duration?: number
+}
+
+export interface KaraokeReadyStateResponse {
+  type: 'karaoke_ready_state'
+  ready_users: number[]
+}
+
+export interface KaraokeStateResponse {
+  type: 'karaoke_state'
+  active: boolean
+  session_id?: number
+  song?: any
+  state?: string
+  initiator_id?: number
+  partner_id?: number
+  start_at?: number
+  offset_ms?: number
+  paused?: boolean
+  position_ms?: number
+}
+
+export interface KaraokeErrorResponse {
+  type: 'karaoke_error'
+  code: string
+  msg: string
+}
+
+// ==================== K 歌房（room_type=karaoke） ====================
+
+export interface KaraokeRoomSongPayload {
+  id: number
+  title: string
+  artist: string
+  duration_ms: number
+  intro_end_ms?: number
+  accompaniment_url: string
+  original_url?: string
+  cover_url?: string
+  lyrics_url?: string
+  lyrics_text?: string
+  lyrics_format?: 'lrc' | 'a2'
+  lyrics_offset_ms?: number
+}
+
+export interface KaraokeRoomSeatState {
+  seat: number
+  user_id: number | null
+  nickname: string
+  avatar: string
+  muted: boolean
+}
+
+export interface KaraokeRoomQueueItem {
+  id: number
+  title: string
+  artist: string
+}
+
+export interface KaraokeRoomOpenMessage {
+  type: 'karaoke_room_open'
+}
+
+export interface KaraokeRoomStateMessage {
+  type: 'karaoke_room_state'
+}
+
+export interface KaraokeRoomSeatMessage {
+  type: 'karaoke_room_seat'
+  action: 'take' | 'leave'
+  seat?: 1 | 2
+}
+
+export interface KaraokeRoomMicMessage {
+  type: 'karaoke_room_mic'
+  muted: boolean
+}
+
+export interface KaraokeRoomSignalMessage {
+  type: 'karaoke_room_signal'
+  to_user_id: number
+  payload: any
+}
+
+export interface KaraokeRoomSongMessage {
+  type: 'karaoke_room_song'
+  song_id: number
+}
+
+export interface KaraokeRoomReadyMessage {
+  type: 'karaoke_room_ready'
+  lead_ms?: number
+  offset_ms?: number
+}
+
+export interface KaraokeRoomPauseMessage {
+  type: 'karaoke_room_pause'
+  position_ms: number
+}
+
+export interface KaraokeRoomResumeMessage {
+  type: 'karaoke_room_resume'
+  position_ms: number
+}
+
+export interface KaraokeRoomSeekMessage {
+  type: 'karaoke_room_seek'
+  position_ms: number
+}
+
+export interface KaraokeRoomEndMessage {
+  type: 'karaoke_room_end'
+}
+
+export interface KaraokeRoomScoreMessage {
+  type: 'karaoke_room_score'
+  total: number
+  lines: number[]
+}
+
+export interface KaraokeRoomQueueMessage {
+  type: 'karaoke_room_queue'
+  action: 'add' | 'next'
+  song_id?: number
+}
+
+export interface KaraokeRoomStateResponse {
+  type: 'karaoke_room_state'
+  room_id?: number
+  open?: boolean
+  host_id?: number
+  seats?: KaraokeRoomSeatState[]
+  song?: KaraokeRoomSongPayload | {
+    id: number
+    title: string
+    artist: string
+    cover_url?: string
+    duration_ms: number
+  } | null
+  state?: string
+  start_at?: number
+  offset_ms?: number
+  position_ms?: number
+  lead_ms?: number
+  ready_users?: number[]
+  queue?: KaraokeRoomQueueItem[]
+  scores?: Record<string, { total: number; lines: number[] }>
+}
+
+export interface KaraokePeerReadyResponse {
+  type: 'karaoke_peer_ready'
+  peer_user_id: number
+  initiator: boolean
+}
+
+export interface KaraokePeerLeftResponse {
+  type: 'karaoke_peer_left'
+  user_id: number
+}
+
+export interface KaraokeRoomMicResponse {
+  type: 'karaoke_room_mic'
+  user_id: number
+  muted: boolean
+}
+
+export interface KaraokeRoomSignalResponse {
+  type: 'karaoke_room_signal'
+  from_user_id: number
+  payload: any
+}
+
+export interface KaraokeRoomSongResponse {
+  type: 'karaoke_room_song'
+  song: KaraokeRoomSongPayload
+  state: string
+  start_at?: number
+  offset_ms?: number
+  position_ms?: number
+  lead_ms?: number
+}
+
+export interface KaraokeRoomStartResponse {
+  type: 'karaoke_room_start'
+  song: KaraokeRoomSongPayload | { id: number; title: string; artist: string; duration_ms: number }
+  start_at: number
+  offset_ms: number
+  lead_ms: number
+}
+
+export interface KaraokeRoomPausedResponse {
+  type: 'karaoke_room_paused'
+  position_ms: number
+  server_at: number
+  by_user_id: number
+}
+
+export interface KaraokeRoomResumedResponse {
+  type: 'karaoke_room_resumed'
+  start_at: number
+  offset_ms: number
+  lead_ms: number
+  by_user_id: number
+}
+
+export interface KaraokeRoomSeekedResponse {
+  type: 'karaoke_room_seeked'
+  start_at: number
+  offset_ms: number
+  by_user_id: number
+}
+
+export interface KaraokeRoomEndedResponse {
+  type: 'karaoke_room_ended'
+  reason: string
+  by_user_id?: number
+}
+
+export interface KaraokeRoomScoreResponse {
+  type: 'karaoke_room_score'
+  user_id: number
+  total: number
+  lines: number[]
 }

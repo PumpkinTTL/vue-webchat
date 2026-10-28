@@ -88,7 +88,7 @@
               </div>
               <!-- 音频消息 -->
               <div v-else-if="message.type === 'audio'" class="audio-wrapper" @click.stop>
-                <AudioPlayer :src="audioUrl" :name="message.audioName" @sync="onAudioSync" />
+                <AudioPlayer :src="audioUrl" :name="message.audioName" :duration-hint="message.audioDuration" :voice="isVoiceMessage" :show-sync="!isVoiceMessage" @sync="onAudioSync" />
               </div>
               <!-- 文件（若为音频则在气泡内播放，否则可下载） -->
               <div v-else-if="message.type === 'file'" class="file-message"
@@ -319,7 +319,7 @@
                 </div>
                 <!-- 上传完成：显示音频 -->
                 <template v-else>
-                  <AudioPlayer :src="audioUrl" :name="message.audioName" @sync="onAudioSync" />
+                  <AudioPlayer :src="audioUrl" :name="message.audioName" :duration-hint="message.audioDuration" :voice="isVoiceMessage" :show-sync="!isVoiceMessage" @sync="onAudioSync" />
                 </template>
               </div>
               <!-- 文件（若为音频则在气泡内播放，否则可下载） -->
@@ -499,7 +499,7 @@ const emit = defineEmits<{
   edit: [messageId: string | number, content: string]
   resend: [message: Message]
   sync: [{ src: string; name: string; position: number; playing: boolean; duration: number }]
-  voiceCall: [{ userId: number; nickname: string }]
+  voiceCall: [{ userId: number; nickname: string; avatar?: string }]
 }>()
 
 // 来自音频播放器的「一起听」请求，向上转发
@@ -600,6 +600,7 @@ const isAudioFile = computed(() => {
 
 // 处理音频URL
 const audioUrl = computed(() => processUrl(props.message.audioUrl))
+const isVoiceMessage = computed(() => /^语音_\d+\.(?:m4a|mp4|webm|ogg)$/i.test(props.message.audioName || ''))
 
 const bubbleClass = computed(() => ({
   'msg-image': props.message.type === 'image',
@@ -732,7 +733,7 @@ const handleVoiceCall = () => {
   popoverVisible.value = false
   const sender = props.message.sender
   if (!sender?.id) return
-  emit('voiceCall', { userId: Number(sender.id), nickname: sender.nickname || '用户' })
+  emit('voiceCall', { userId: Number(sender.id), nickname: sender.nickname || '用户', avatar: sender.avatar })
 }
 
 // ==================== 样式补充 ====================

@@ -1,6 +1,14 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
+import { message } from 'ant-design-vue'
 import { useWebSocketStore } from '@/store/websocket'
+import { collectMicDiagnostic, reportMicDiagnostic } from '@/utils/micDiagnostics'
+import {
+  audioSessionType,
+  isIOSDevice,
+  requestMicStream,
+  restoreAudioSession,
+} from '@/utils/audioSession'
 
 /**
  * 语音通话状态机
@@ -29,10 +37,12 @@ function formatDuration(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
+
 export const useVoiceCallStore = defineStore('voiceCall', () => {
   const state = ref<CallState>('idle')
   const peerUserId = ref<number | null>(null)
   const peerNickname = ref<string>('')
+  const peerAvatar = ref('')
   const startedAt = ref<number | null>(null)
 
   /** 麦克风静音 */
@@ -41,6 +51,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   const speakerMuted = ref(false)
   /** 耳返（监听自己的麦克风，建议戴耳机使用，外放会啸叫） */
   const sidetone = ref(false)
+  /** 耳返音量（0~1，默认 0.35，避免首次打开时突然大声） */
+  const sidetoneVolume = ref(0.35)
   /** 当前使用的输出设备名（用于 UI 提示） */
   const outputLabel = ref<string>('')
   /** 当前使用的麦克风设备名 */
@@ -48,21 +60,24 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   const errorMessage = ref<string>('')
   /** 远端增益倍数（1.0 = 原始，最高 5.0） */
   const remoteGainValue = ref(1)
-
-  /**
-   * 音质模式
-   * voice  ：通话优先（开回声消除 + 降噪，抗噪抗回声）
-   * music  ：音质优先（关回声消除 + 降噪，保留人声细节，需戴耳机）
-   */
-  const audioMode = ref<'voice' | 'music'>('voice')
-
-  /** 只有在 music 模式下才关闭浏览器的自动处理 */
-  const echoCancellation = computed(() => audioMode.value === 'voice')
-  const noiseSuppression = computed(() => audioMode.value === 'voice')
+  /** 本地麦克风实时电平（0~1），用来给“有没有在说话”的反馈 */
+  const localLevel = ref(0)
+  /** 远端音频实时电平（0~1）；iOS 走 audio 元素播放时无法测量 */
+  const remoteLevel = ref(0)
+  /** 远端电平是否可测量（只有 Web Audio 播放链路能测） */
+  const remoteLevelVisible = ref(false)
+  /** 是否用 <audio> 元素播放远端（iOS 走这条，音量交给系统） */
+  const elementPlayback = ref(false)
+  /** iOS 可能拦截远端自动播放，置 true 后由用户点一下恢复 */
+  const remotePlayBlocked = ref(false)
 
   let pc: RTCPeerConnection | null = null
   let localStream: MediaStream | null = null
+  let micRequestPending = false
+  let micRecoveryPending = false
+  let micRecoveryTimer: ReturnType<typeof setTimeout> | null = null
   let remoteAudioEl: HTMLAudioElement | null = null
+  let remoteStream: MediaStream | null = null
   /** Web Audio 链路：用于可靠控制远端音量（Safari 对 audio.volume 支持不佳） */
   let audioCtx: AudioContext | null = null
   let remoteSource: MediaStreamAudioSourceNode | null = null
@@ -71,8 +86,18 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let remoteLimiter: DynamicsCompressorNode | null = null
   /** 人声增强 EQ */
   let remoteEQ: BiquadFilterNode | null = null
-  /** 发送端处理链节点（用于清理） */
-  let sendNodes: AudioNode[] = []
+  /** 麦克风电平表节点（analyser 经 0 增益接 destination 才会被持续采样） */
+  let localLevelSource: MediaStreamAudioSourceNode | null = null
+  let localLevelAnalyser: AnalyserNode | null = null
+  let localLevelSink: GainNode | null = null
+  let remoteLevelAnalyser: AnalyserNode | null = null
+  let remoteLevelSink: GainNode | null = null
+  let levelData: Uint8Array | null = null
+  let levelRaf = 0
+  let lastLevelPaint = 0
+  let lastResumeTry = 0
+  let micSessionBoosted = false
+  let audioStatsTimer: ReturnType<typeof setTimeout> | null = null
   /** 耳返链路：本地麦克风 → sidetoneGain → 输出 */
   let sidetoneSource: MediaStreamAudioSourceNode | null = null
   let sidetoneGain: GainNode | null = null
@@ -92,6 +117,12 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   // ==================== 清理 ====================
 
   function cleanupPeer() {
+    if (micRecoveryTimer) { clearTimeout(micRecoveryTimer); micRecoveryTimer = null }
+    stopLevelLoop()
+    if (audioStatsTimer) {
+      clearTimeout(audioStatsTimer)
+      audioStatsTimer = null
+    }
     if (pc) {
       try {
         pc.ontrack = null
@@ -129,7 +160,6 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     remoteGain = null
     remoteLimiter = null
     remoteEQ = null
-    cleanupSendNodes()
     sidetoneSource = null
     sidetoneGain = null
     if (audioCtx) {
@@ -146,11 +176,17 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       } catch (e) {}
       remoteAudioEl = null
     }
+    remoteStream = null
     if (ringTimeoutTimer) {
       clearTimeout(ringTimeoutTimer)
       ringTimeoutTimer = null
     }
     stopRingtone()
+    restoreAudioSession(micSessionBoosted)
+    micSessionBoosted = false
+    remoteLevelVisible.value = false
+    elementPlayback.value = false
+    remotePlayBlocked.value = false
   }
 
   function reset() {
@@ -159,14 +195,15 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       connectWatchdog = null
     }
     cleanupPeer()
-    currentSinkId = ''
     state.value = 'idle'
     peerUserId.value = null
     peerNickname.value = ''
+    peerAvatar.value = ''
     startedAt.value = null
     muted.value = false
     speakerMuted.value = false
     sidetone.value = false
+    sidetoneVolume.value = 0.35
     outputLabel.value = ''
     inputLabel.value = ''
   }
@@ -183,54 +220,272 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
    * 浏览器会优先选择默认设备；如果接了耳机，系统默认通常就是耳机
    */
   async function ensureMic(): Promise<MediaStream> {
-    if (localStream) return localStream
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error('当前浏览器不支持语音通话')
+    if (localStream) {
+      const live = localStream.getAudioTracks().some((t) => t.readyState === 'live')
+      if (live) return localStream
+      localStream.getTracks().forEach((t) => t.stop())
+      localStream = null
     }
+    if (micRequestPending) {
+      throw new Error('正在申请麦克风，请稍候')
+    }
+    micRequestPending = true
+
+    const ua = navigator.userAgent || ''
+    const inApp = /MicroMessenger|QQ\/|Weibo|AlipayClient|Qoder|Electron/i.test(ua)
+    const isIOS = isIOSDevice()
+    const isSafari =
+      isIOS &&
+      /Version\//.test(ua) &&
+      /Safari\//.test(ua) &&
+      !/CriOS|FxiOS|EdgiOS|GSA|Qoder|Electron|MicroMessenger|QQ\//i.test(ua)
+    const inIframe = (() => {
+      try {
+        return window.self !== window.top
+      } catch (e) {
+        return true
+      }
+    })()
+
+    const describeError = (e: any): string => {
+      const name = e?.name || ''
+      const context = `vis=${document.visibilityState}${inIframe ? ' iframe' : ''}${isSafari ? ' Safari' : ' WebView/other'}`
+      const where = `${location.origin} · ${context}`
+      if (name === 'InvalidStateError') {
+        const session = (navigator as any).audioSession?.type || 'n/a'
+        const detail = /AudioSession category/i.test(e?.message || '')
+          ? `音频会话是 ${session}，已尝试切到 play-and-record`
+          : `audioSession=${session}`
+        return inIframe
+          ? `麦克风申请失败（InvalidStateError）：${detail}；当前在预览 iframe，请用 Safari 直接打开 ${location.origin}`
+          : `麦克风申请失败（InvalidStateError）：${detail} @ ${context}`
+      }
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        return `麦克风权限被拒绝（${name} @ ${where}）。iPhone：设置 → Safari → 麦克风 → 允许，然后刷新重试${inApp ? '；请用 Safari 打开，不要用内置浏览器' : ''}`
+      }
+      if (name === 'NotFoundError') return '未检测到麦克风设备'
+      if (name === 'NotReadableError') return '麦克风被其他程序占用'
+      if (!window.isSecureContext) {
+        return '麦克风需要 HTTPS。iPhone 请用 https://webchat.bitlesu.com，不要用局域网 http 预览'
+      }
+      return `无法访问麦克风（${name || '未知错误'} @ ${where}）${inApp ? '；请改用 Safari 打开' : ''}`
+    }
+
     try {
-      localStream = await navigator.mediaDevices.getUserMedia({
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error(
+          window.isSecureContext
+            ? '当前浏览器不支持语音通话，iOS 请用 Safari 打开'
+            : '麦克风需要 HTTPS。iPhone 请用 https://webchat.bitlesu.com，不要用局域网 http 预览'
+        )
+      }
+
+      const fullConstraints: MediaStreamConstraints = {
         audio: {
-          // 外放时必须开（防回声），戴耳机时可关以提升音质
-          echoCancellation: echoCancellation.value,
-          // 降噪：WebRTC 内置算法会削掉部分人声细节，K 歌场景建议关
-          noiseSuppression: noiseSuppression.value,
-          // 自动增益会压扁动态范围，唱歌时严重损失表现力，默认关
-          autoGainControl: false,
-          channelCount: 2,          // 立体声采集（语音房标配）
-          sampleRate: 48000,        // 48kHz 采样
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
         },
         video: false,
-      })
+      }
+      // iOS 先用最小约束，成功后再尝试应用通话参数
+      const firstConstraints: MediaStreamConstraints = isIOS
+        ? { audio: true, video: false }
+        : fullConstraints
+
+      try {
+        const req = await requestMicStream(firstConstraints)
+        localStream = req.stream
+        micSessionBoosted = req.boosted
+      } catch (e: any) {
+        if (e?.name === 'NotAllowedError' || e?.name === 'SecurityError') {
+          throw new Error(describeError(e))
+        }
+        try {
+          const retry = await requestMicStream(isIOS ? fullConstraints : { audio: true, video: false })
+          localStream = retry.stream
+          micSessionBoosted = retry.boosted
+        } catch (e2: any) {
+          void collectMicDiagnostic('voice-call-getUserMedia-failed', e2 || e, {
+            inIframe,
+            inApp,
+            isIOS,
+            isSafari,
+          }).then((log) => {
+            console.error('[VoiceCall mic] failed', log)
+            void reportMicDiagnostic('voice-call-failed', log, e2 || e)
+          })
+          throw new Error(describeError(e2 || e))
+        }
+      }
+
+      if (!localStream) {
+        throw new Error('麦克风初始化失败')
+      }
       const track = localStream.getAudioTracks()[0]
       if (track) {
         inputLabel.value = track.label || '默认麦克风'
+        watchMicTrack(track)
       }
+      void collectMicDiagnostic('voice-call-request-success', undefined, {
+        track: track?.label,
+      }).then((log) => {
+        console.info('[VoiceCall mic] success', log)
+        void reportMicDiagnostic('voice-call-success', log)
+      })
+      startLevelLoop()
       return localStream
-    } catch (e: any) {
-      if (e?.name === 'NotAllowedError') throw new Error('麦克风权限被拒绝，请在浏览器设置中允许')
-      if (e?.name === 'NotFoundError') throw new Error('未检测到麦克风设备')
-      if (e?.name === 'NotReadableError') throw new Error('麦克风被其他程序占用')
-      throw new Error('无法访问麦克风')
+    } finally {
+      micRequestPending = false
+    }
+  }
+
+  function watchMicTrack(track: MediaStreamTrack) {
+    const interrupted = () => {
+      if (localStream?.getAudioTracks()[0] !== track || !isBusy.value) return
+      if (micRecoveryTimer) clearTimeout(micRecoveryTimer)
+      micRecoveryTimer = setTimeout(() => {
+        micRecoveryTimer = null
+        void recoverMicrophone()
+      }, 1500)
+    }
+    track.addEventListener('ended', interrupted)
+    track.addEventListener('mute', interrupted)
+  }
+
+  /** 系统中断或其他采集占用后，只修复失效音轨，不因安静/电平为零重开麦克风。 */
+  async function recoverMicrophone() {
+    const previous = localStream
+    const conn = pc
+    const track = previous?.getAudioTracks()[0]
+    if (!previous || !conn || !track || micRecoveryPending || document.visibilityState === 'hidden') return
+    if (track.readyState === 'live' && !track.muted) return
+    micRecoveryPending = true
+    let replacement: MediaStream | null = null
+    try {
+      const req = await requestMicStream({ audio: true, video: false })
+      replacement = req.stream
+      if (localStream !== previous || pc !== conn) {
+        replacement.getTracks().forEach((t) => t.stop())
+        if (!localStream) restoreAudioSession(req.boosted)
+        return
+      }
+      micSessionBoosted = micSessionBoosted || req.boosted
+      const next = replacement.getAudioTracks()[0]
+      const sender = conn.getSenders().find((item) => item.track?.kind === 'audio')
+      if (!next || !sender) throw new Error('麦克风恢复失败')
+      next.enabled = !muted.value
+      await sender.replaceTrack(next)
+      if (localStream !== previous || pc !== conn) {
+        replacement.getTracks().forEach((t) => t.stop())
+        return
+      }
+      localStream = replacement
+      watchMicTrack(next)
+      inputLabel.value = next.label || '默认麦克风'
+      for (const node of [localLevelSource, localLevelAnalyser, localLevelSink, sidetoneSource, sidetoneGain]) {
+        try { node?.disconnect() } catch {}
+      }
+      localLevelSource = null
+      localLevelAnalyser = null
+      localLevelSink = null
+      sidetoneSource = null
+      sidetoneGain = null
+      if (sidetone.value) { sidetone.value = false; void toggleSidetone() }
+      previous.getTracks().forEach((item) => item.stop())
+      errorMessage.value = ''
+    } catch {
+      replacement?.getTracks().forEach((item) => item.stop())
+      if (localStream === previous) {
+        errorMessage.value = '麦克风被系统中断，请点按恢复声音'
+        remotePlayBlocked.value = true
+      }
+    } finally {
+      micRecoveryPending = false
+    }
+  }
+
+  /** 用 <audio> 元素播放远端：iOS Safari 对 Web Audio 播放 WebRTC 流支持不稳 */
+  function playRemoteViaElement(stream: MediaStream) {
+    if (!remoteAudioEl) {
+      const el = document.createElement('audio')
+      el.autoplay = true
+      el.setAttribute('playsinline', 'true')
+      el.style.display = 'none'
+      el.addEventListener('playing', () => {
+        remotePlayBlocked.value = false
+      })
+      el.addEventListener('pause', () => {
+        if (isActive.value && !speakerMuted.value) remotePlayBlocked.value = true
+      })
+      document.body.appendChild(el)
+      remoteAudioEl = el
+    }
+    if (remoteAudioEl.srcObject !== stream) remoteAudioEl.srcObject = stream
+    remoteAudioEl.muted = speakerMuted.value
+    try {
+      remoteAudioEl.volume = Math.min(1, remoteGainValue.value)
+    } catch (e) {
+      // iOS 上 volume 只读，用系统音量控制
+    }
+    remoteAudioEl.play().catch(() => {
+      remotePlayBlocked.value = true
+    })
+    elementPlayback.value = true
+    remoteLevelVisible.value = false
+  }
+
+  /** iOS 拦截自动播放后，由用户点按恢复 */
+  async function resumeRemotePlayback() {
+    const el = remoteAudioEl
+    const ctx = audioCtx
+    // 两条恢复都在点击同步阶段发起，避免 await 后丢失 Safari 的用户激活。
+    const resume = ctx && ctx.state !== 'running' && ctx.state !== 'closed'
+      ? ctx.resume().catch(() => {}) : Promise.resolve()
+    const playback = el?.play()
+    try {
+      await Promise.all([resume, playback])
+      syncRemotePlaybackRoute()
+      remotePlayBlocked.value = false
+      await recoverMicrophone()
+    } catch (e) {
+      remotePlayBlocked.value = true
     }
   }
 
   /**
    * 把远端音频接到播放链路
-   * 唯一播放路径：MediaStream → Web Audio(增益 + 限幅) → destination
-   * 不使用 <audio> 元素播放，避免与其抢占输出通道导致增益失效
+   * iOS 走 <audio> 元素（最可靠），其他平台走 Web Audio（可调增益、可测电平）
    */
-  function attachRemoteAudio(stream: MediaStream) {
-    try {
-      if (!audioCtx) {
-        const Ctx = window.AudioContext || (window as any).webkitAudioContext
-        if (Ctx) audioCtx = new Ctx()
+  function attachRemoteAudio(stream: MediaStream, enhanced = !isIOSDevice() || remoteGainValue.value !== 1) {
+    remoteStream = stream
+    remotePlayBlocked.value = false
+    playRemoteViaElement(stream)
+    if (!enhanced) {
+      for (const node of [remoteSource, remoteEQ, remoteGain, remoteLimiter, remoteLevelAnalyser, remoteLevelSink]) {
+        try { node?.disconnect() } catch {}
       }
-      if (!audioCtx) return
-      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {})
+      remoteSource = null
+      remoteGain = null
+      return
+    }
+    try {
+      if (!audioCtx) void ensureAudioContext()
+      if (!audioCtx) {
+        playRemoteViaElement(stream)
+        return
+      }
+      if (audioCtx.state !== 'running') void ensureAudioContext()
 
       // 清理旧链路
       try {
         remoteSource?.disconnect()
+        remoteEQ?.disconnect()
+        remoteGain?.disconnect()
+        remoteLimiter?.disconnect()
+        remoteLevelAnalyser?.disconnect()
+        remoteLevelSink?.disconnect()
       } catch (e) {}
 
       remoteSource = audioCtx.createMediaStreamSource(stream)
@@ -261,20 +516,172 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       remoteEQ.connect(remoteGain)
       remoteGain.connect(remoteLimiter)
       remoteLimiter.connect(audioCtx.destination)
-    } catch (e) {
-      // Web Audio 不可用：退回 audio 元素直接播放（无增益能力）
-      if (!remoteAudioEl) {
-        const el = document.createElement('audio')
-        el.autoplay = true
-        el.setAttribute('playsinline', 'true')
-        el.style.display = 'none'
-        document.body.appendChild(el)
-        remoteAudioEl = el
+
+      // 电平表分支：analyser 经 0 增益接 destination，保证持续被采样
+      if (!remoteLevelAnalyser) {
+        remoteLevelAnalyser = audioCtx.createAnalyser()
+        remoteLevelAnalyser.fftSize = 512
+        remoteLevelAnalyser.smoothingTimeConstant = 0.5
+        remoteLevelSink = audioCtx.createGain()
+        remoteLevelSink.gain.value = 0
       }
-      remoteAudioEl.srcObject = stream
-      remoteAudioEl.muted = speakerMuted.value
-      remoteAudioEl.play().catch(() => {})
+      if (remoteLevelSink) {
+        try {
+          remoteSource.connect(remoteLevelAnalyser!)
+          remoteLevelAnalyser!.connect(remoteLevelSink)
+          remoteLevelSink.connect(audioCtx.destination)
+        } catch (e) {}
+      }
+      elementPlayback.value = false
+      remoteLevelVisible.value = true
+      syncRemotePlaybackRoute()
+    } catch (e) {
+      for (const node of [remoteSource, remoteEQ, remoteGain, remoteLimiter, remoteLevelAnalyser, remoteLevelSink]) {
+        try { node?.disconnect() } catch {}
+      }
+      remoteGain = null
+      playRemoteViaElement(stream)
     }
+  }
+
+  // iOS 增强链路中断时立即交回原生播放，电平表不决定发送音轨或播放是否存活。
+  function syncRemotePlaybackRoute() {
+    if (!remoteAudioEl) return
+    const enhanced = !!remoteGain && audioCtx?.state === 'running'
+    remoteAudioEl.muted = speakerMuted.value || enhanced
+    elementPlayback.value = !enhanced
+    remoteLevelVisible.value = !!remoteLevelAnalyser && enhanced
+  }
+
+  function recoverAudio() {
+    if (!isBusy.value || document.visibilityState === 'hidden') return
+    void ensureAudioContext().then(syncRemotePlaybackRoute)
+    if (remoteAudioEl?.paused) void resumeRemotePlayback()
+    else void recoverMicrophone()
+  }
+
+  /** 电平表：0~1，把 RMS 放大后显示 */
+  function computeLevel(data: Uint8Array): number {
+    let sum = 0
+    for (let i = 0; i < data.length; i++) {
+      const v = (data[i] - 128) / 128
+      sum += v * v
+    }
+    const rms = Math.sqrt(sum / data.length)
+    return Math.min(1, rms * 5)
+  }
+
+  function stopLevelLoop() {
+    if (levelRaf) {
+      cancelAnimationFrame(levelRaf)
+      levelRaf = 0
+    }
+    try {
+      localLevelSource?.disconnect()
+      localLevelAnalyser?.disconnect()
+      localLevelSink?.disconnect()
+      remoteLevelAnalyser?.disconnect()
+      remoteLevelSink?.disconnect()
+    } catch (e) {}
+    localLevelSource = null
+    localLevelAnalyser = null
+    localLevelSink = null
+    remoteLevelAnalyser = null
+    remoteLevelSink = null
+    levelData = null
+    localLevel.value = 0
+    remoteLevel.value = 0
+  }
+
+  function startLevelLoop() {
+    if (levelRaf) return
+    const tick = (ts: number) => {
+      levelRaf = requestAnimationFrame(tick)
+      if (audioCtx && audioCtx.state !== 'running' && audioCtx.state !== 'closed' && ts - lastResumeTry > 1000) {
+        lastResumeTry = ts
+        syncRemotePlaybackRoute()
+        audioCtx.resume().catch(() => {})
+      }
+      if (!audioCtx || audioCtx.state !== 'running') return
+      if (!localLevelAnalyser && localStream) {
+        try {
+          localLevelSource = audioCtx.createMediaStreamSource(localStream)
+          localLevelAnalyser = audioCtx.createAnalyser()
+          localLevelAnalyser.fftSize = 512
+          localLevelAnalyser.smoothingTimeConstant = 0.5
+          localLevelSink = audioCtx.createGain()
+          localLevelSink.gain.value = 0
+          localLevelSource.connect(localLevelAnalyser)
+          localLevelAnalyser.connect(localLevelSink)
+          localLevelSink.connect(audioCtx.destination)
+        } catch (e) {}
+      }
+      // 约 15fps 更新，避免每帧触发整棵组件重渲染
+      if (ts - lastLevelPaint < 66) return
+      lastLevelPaint = ts
+      if (!levelData) levelData = new Uint8Array(512)
+      if (localLevelAnalyser) {
+        localLevelAnalyser.getByteTimeDomainData(levelData)
+        localLevel.value = computeLevel(levelData)
+      }
+      if (remoteLevelAnalyser) {
+        remoteLevelAnalyser.getByteTimeDomainData(levelData)
+        remoteLevel.value = computeLevel(levelData)
+      }
+    }
+    levelRaf = requestAnimationFrame(tick)
+  }
+
+  /** 通话建立 6 秒后上报一次音频诊断，便于服务端直接排查“没声音” */
+  function scheduleAudioStats() {
+    if (audioStatsTimer) clearTimeout(audioStatsTimer)
+    audioStatsTimer = setTimeout(() => {
+      audioStatsTimer = null
+      void collectAudioStats().then((log) => {
+        console.info('[VoiceCall audio]', log)
+        void reportMicDiagnostic('voice-call-audio-stats', log)
+      })
+    }, 6000)
+  }
+
+  async function collectAudioStats(): Promise<string> {
+    const lines: string[] = []
+    lines.push(`audioSession: ${audioSessionType()}`)
+    lines.push(`audioCtx: ${audioCtx?.state || 'none'}`)
+    lines.push(`playback: ${elementPlayback.value ? 'element' : 'webaudio'}`)
+    lines.push(
+      `level: local=${localLevel.value.toFixed(2)} remote=${remoteLevel.value.toFixed(2)}`
+    )
+    const track = localStream?.getAudioTracks()[0]
+    if (track) {
+      const s: any = track.getSettings?.() || {}
+      lines.push(
+        `localTrack: ${track.label || 'unknown'} state=${track.readyState} enabled=${track.enabled} muted=${track.muted}`
+      )
+      lines.push(
+        `settings: ec=${s.echoCancellation} ns=${s.noiseSuppression} agc=${s.autoGainControl} sr=${s.sampleRate} ch=${s.channelCount}`
+      )
+    } else {
+      lines.push('localTrack: none')
+    }
+    if (pc) {
+      lines.push(`pc: ${pc.connectionState}/${pc.iceConnectionState}`)
+      try {
+        const stats = await pc.getStats()
+        stats.forEach((r: any) => {
+          if (r.type === 'outbound-rtp' && r.kind === 'audio') {
+            lines.push(`out: bytes=${r.bytesSent} pkts=${r.packetsSent}`)
+          } else if (r.type === 'inbound-rtp' && r.kind === 'audio') {
+            lines.push(
+              `in: bytes=${r.bytesReceived} pkts=${r.packetsReceived} level=${r.audioLevel ?? 'n/a'}`
+            )
+          }
+        })
+      } catch (e) {
+        lines.push('stats: unavailable')
+      }
+    }
+    return lines.join('\n')
   }
 
   /** 设置远端音量（同时作用于 audio 元素与 Web Audio） */
@@ -284,58 +691,19 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
    */
   function setRemoteVolume(v: number) {
     const safe = Math.max(0, Math.min(5, v))
+    syncRemotePlaybackRoute()
     // 主路径：Web Audio 增益
     if (remoteGain && audioCtx) {
       // 用 setTargetAtTime 平滑过渡，避免拖动滑块时出现咔哒声
       remoteGain.gain.setTargetAtTime(safe, audioCtx.currentTime, 0.02)
-      return
     }
-    // 回退路径：audio 元素（无增益能力，只能 0~1）
+    // 回退路径：audio 元素（只能 0~1，iOS 上 volume 只读）
     if (remoteAudioEl) {
       try {
-        remoteAudioEl.volume = Math.min(1, safe)
+        remoteAudioEl.muted = speakerMuted.value || (!!remoteGain && audioCtx?.state === 'running')
+        if (!speakerMuted.value) remoteAudioEl.volume = Math.min(1, safe)
       } catch (e) {
         // iOS Safari 的 volume 只读，忽略
-      }
-    }
-  }
-
-  /**
-   * 切换音质模式
-   * 会重新申请麦克风并重建发送链（通话中切换也能生效）
-   */
-  async function setAudioMode(mode: 'voice' | 'music') {
-    if (audioMode.value === mode) return
-    audioMode.value = mode
-
-    if (!localStream) return
-
-    // 释放旧流与旧发送链
-    cleanupSendNodes()
-    localStream.getTracks().forEach((t) => t.stop())
-    localStream = null
-
-    try {
-      await ensureMic()
-      await ensureAudioContext()
-    } catch (e: any) {
-      errorMessage.value = e.message
-      return
-    }
-
-    // 通话中：用新的处理流替换发送轨道
-    if (pc && localStream) {
-      const processed = createProcessedStream()
-      if (processed) {
-        const newTrack = processed.getAudioTracks()[0]
-        const sender = pc.getSenders().find((s) => s.track?.kind === 'audio')
-        if (sender && newTrack) {
-          try {
-            await sender.replaceTrack(newTrack)
-          } catch (e) {
-            // 替换失败：下次通话生效
-          }
-        }
       }
     }
   }
@@ -344,12 +712,17 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   function setRemoteGain(multiplier: number) {
     const safe = Math.max(0.5, Math.min(5, multiplier))
     remoteGainValue.value = safe
+    if (isIOSDevice() && remoteStream && !remoteGain) {
+      const stream = remoteStream
+      void ensureAudioContext().then((ctx) => {
+        if (remoteStream !== stream || !isBusy.value) return
+        if (ctx?.state === 'running') attachRemoteAudio(stream, true)
+        else remotePlayBlocked.value = true
+      })
+    }
     if (speakerMuted.value) return
     setRemoteVolume(safe)
   }
-
-  /** 当前选中的输出设备 ID（空 = 未指定，走系统默认） */
-  let currentSinkId = ''
 
   /** 选中「最好的」输出设备：优先耳机类设备，其次系统默认 */
   async function applyBestOutput() {
@@ -358,20 +731,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       return
     }
     try {
-      let devices = await navigator.mediaDevices.enumerateDevices()
-      let outputs = devices.filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default')
-
-      // 部分浏览器首次枚举拿不到 label（未授权时），申请麦克风后再试一次
-      if (outputs.length === 0 || outputs.every((d) => !d.label)) {
-        try {
-          const tmp = await navigator.mediaDevices.getUserMedia({ audio: true })
-          tmp.getTracks().forEach((t) => t.stop())
-          devices = await navigator.mediaDevices.enumerateDevices()
-          outputs = devices.filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default')
-        } catch (e) {
-          // 拿不到就算了
-        }
-      }
+      const devices = await navigator.mediaDevices.enumerateDevices()
+      const outputs = devices.filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default')
 
       if (outputs.length === 0) {
         outputLabel.value = '系统默认输出'
@@ -384,14 +745,12 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
       if (headset) {
         await (remoteAudioEl as any).setSinkId(headset.deviceId)
-        currentSinkId = headset.deviceId
         outputLabel.value = headset.label || '耳机'
         return
       }
 
       // 没有耳机：走系统默认（手机上是听筒/扬声器由系统决定）
       await (remoteAudioEl as any).setSinkId('default')
-      currentSinkId = 'default'
       outputLabel.value = '扬声器'
     } catch (e) {
       outputLabel.value = '系统默认输出'
@@ -411,12 +770,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   // ==================== PeerConnection ====================
 
   /**
-   * 高音质配置：把 Opus 从默认"电话级"提到"音乐级"
-   * - 码率上限 128kbps（默认约 32k）
-   * - 立体声（默认单声道）
-   * - 关闭 DTX（静音段也发全帧，音质连贯）
-   * - CBR 恒定码率（音质稳定）
-   * 全程 try-catch：任何一步失败静默回退默认参数，不影响通话建立
+   * 只设置发送码率上限，保留双方协商的编码参数。
+   * RTCRtpSender.setParameters 不允许改协商后的 codecs，Safari 会拒绝整次更新。
    */
   async function applyHighQualityAudio() {
     if (!pc) return
@@ -431,21 +786,6 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         params.encodings = [{}]
       }
       params.encodings[0].maxBitrate = 128 * 1024
-
-      // Opus 编码参数（通过 fmtp line）
-      if (params.codecs && params.codecs.length > 0) {
-        const opus = params.codecs.find(
-          (c: any) => c.mimeType.toLowerCase() === 'audio/opus' && c.sdpFmtpLine != null
-        )
-        if (opus) {
-          let fmtp: string = opus.sdpFmtpLine
-          if (!/stereo=/.test(fmtp)) fmtp += ';stereo=1'
-          if (!/maxaveragebitrate=/.test(fmtp)) fmtp += ';maxaveragebitrate=128000'
-          if (!/usedtx=/.test(fmtp)) fmtp += ';usedtx=0'
-          if (!/cbr=/.test(fmtp)) fmtp += ';cbr=1'
-          opus.sdpFmtpLine = fmtp
-        }
-      }
 
       await sender.setParameters(params)
     } catch (e) {
@@ -463,8 +803,12 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
 
     conn.ontrack = (ev) => {
-      const [stream] = ev.streams
-      if (stream) attachRemoteAudio(stream)
+      // Safari 有时不给 streams，只能从 track 自己拼一个，否则永远没有远端声音
+      const stream = ev.streams[0] || new MediaStream([ev.track])
+      attachRemoteAudio(stream)
+      ev.track.addEventListener('unmute', () => {
+        if (remoteStream === stream) void resumeRemotePlayback()
+      })
     }
 
     // 关键：连接真正建立后切换到 active（修复一直显示"连接中"）
@@ -478,6 +822,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         if (state.value === 'connecting') {
           state.value = 'active'
           startedAt.value = Date.now()
+          scheduleAudioStats()
         }
         stopRingtone()
       } else if (s === 'failed') {
@@ -496,6 +841,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         if (state.value === 'connecting') {
           state.value = 'active'
           startedAt.value = Date.now()
+          scheduleAudioStats()
         }
         stopRingtone()
       } else if (conn.iceConnectionState === 'failed') {
@@ -522,18 +868,23 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   }
 
   /** 主叫：发起通话 */
-  async function startCall(targetUserId: number, targetNickname: string) {
+  async function startCall(targetUserId: number, targetNickname: string, targetAvatar = '') {
     if (isBusy.value) return
     errorMessage.value = ''
+    // 在点击手势里先建 AudioContext，iOS 才允许之后 resume（电平表/远端播放依赖它）
+    void ensureAudioContext()
     try {
       await ensureMic()
       await ensureAudioContext()
     } catch (e: any) {
       errorMessage.value = e.message
+      message.error(e.message, 8)
+      cleanupPeer()
       return
     }
     peerUserId.value = targetUserId
     peerNickname.value = targetNickname
+    peerAvatar.value = targetAvatar || useWebSocketStore().onlineUsers.find((user) => Number(user.user_id) === targetUserId)?.avatar || ''
     state.value = 'calling'
     // 主叫等待对方接听时播放回铃
     playRingtone(false)
@@ -545,10 +896,13 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     if (state.value !== 'ringing') return
     errorMessage.value = ''
     stopRingtone()
+    // 在点击手势里先建 AudioContext
+    void ensureAudioContext()
     try {
       await ensureMic()
     } catch (e: any) {
       errorMessage.value = e.message
+      message.error(e.message, 8)
       useWebSocketStore().voiceDecline()
       reset()
       return
@@ -563,94 +917,19 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     startConnectWatchdog()
   }
 
-  /** 被叫：拒接 */
   /**
-   * 创建「经过处理」的发送轨道
-   * 麦克风 → 高通(去低频轰鸣) → 人声EQ(提升清晰度) → 压缩(稳定音量) → MediaStreamDestination
-   * 返回处理后的 MediaStream，用于 WebRTC 发送；同时保留原始流用于耳返
+   * 把本地轨道直接加入 PeerConnection
+   * 不做 Web Audio 二次加工：AudioContext 在 iOS 上被挂起时会让发送流变成静音，
+   * 回声消除/降噪已经在 getUserMedia 约束里处理。
    */
-  function createProcessedStream(): MediaStream | null {
-    if (!localStream || !audioCtx) return null
-    try {
-      const src = audioCtx.createMediaStreamSource(localStream)
-
-      // 高通：切掉 75Hz 以下（空调声、脚步、桌面震动、呼吸低频）
-      const hp = audioCtx.createBiquadFilter()
-      hp.type = 'highpass'
-      hp.frequency.value = 75
-      hp.Q.value = 0.7
-
-      // 低频浑浊：300Hz 附近轻微衰减，让人声更通透
-      const mud = audioCtx.createBiquadFilter()
-      mud.type = 'peaking'
-      mud.frequency.value = 300
-      mud.Q.value = 1.0
-      mud.gain.value = -2
-
-      // 人声清晰度：2.5kHz 提升，语音辨识度的核心频段
-      const presence = audioCtx.createBiquadFilter()
-      presence.type = 'peaking'
-      presence.frequency.value = 2500
-      presence.Q.value = 1.2
-      presence.gain.value = 3
-
-      // 去齿音：7kHz 以上轻微衰减，防止 s/sh 刺耳
-      const deEsser = audioCtx.createBiquadFilter()
-      deEsser.type = 'highshelf'
-      deEsser.frequency.value = 7000
-      deEsser.gain.value = -2
-
-      // 压缩：温和压缩（唱歌时需要保留动态，不能压太狠）
-      const comp = audioCtx.createDynamicsCompressor()
-      comp.threshold.value = -20
-      comp.knee.value = 15
-      comp.ratio.value = 3
-      comp.attack.value = 0.008
-      comp.release.value = 0.2
-
-      // 输出到 WebRTC 用的流
-      const dest = audioCtx.createMediaStreamDestination()
-      src.connect(hp)
-      hp.connect(mud)
-      mud.connect(presence)
-      presence.connect(deEsser)
-      deEsser.connect(comp)
-      comp.connect(dest)
-
-      // 保存节点引用以便清理
-      sendNodes = [hp, mud, presence, deEsser, comp, dest]
-
-      return dest.stream
-    } catch (e) {
-      return null
-    }
-  }
-
-  /** 清理发送端处理节点 */
-  function cleanupSendNodes() {
-    sendNodes.forEach((n) => {
-      try {
-        n.disconnect()
-      } catch (e) {}
-    })
-    sendNodes = []
-  }
-
-  /** 把本地轨道加入 PeerConnection（优先用处理后的流） */
   function addLocalTracks(conn: RTCPeerConnection) {
     if (!localStream) return
-    const processed = createProcessedStream()
-    if (processed) {
-      processed.getAudioTracks().forEach((t) => conn.addTrack(t, processed))
-    } else {
-      // 处理链不可用：退回原始流
-      localStream.getTracks().forEach((t) => conn.addTrack(t, localStream!))
-    }
+    localStream.getTracks().forEach((t) => conn.addTrack(t, localStream!))
   }
 
   /**
    * 确保 AudioContext 已创建并处于 running 状态
-   * 发送端处理链依赖它，必须在建连之前就准备好
+   * 用于远端 Web Audio 播放、耳返和本地电平表
    */
   async function ensureAudioContext(): Promise<AudioContext | null> {
     try {
@@ -658,8 +937,12 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         const Ctx = window.AudioContext || (window as any).webkitAudioContext
         if (!Ctx) return null
         audioCtx = new Ctx()
+        audioCtx!.onstatechange = () => {
+          syncRemotePlaybackRoute()
+          if (audioCtx?.state === 'running') remotePlayBlocked.value = false
+        }
       }
-      if (audioCtx.state === 'suspended') {
+      if (audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
         await audioCtx.resume()
       }
       return audioCtx
@@ -713,56 +996,13 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   }
 
   /**
-   * 按正则匹配设备并切换输出
-   * @param re       设备标签匹配规则
-   * @param fallback 匹配不到时的显示名（null 表示走默认）
-   * @param allowDefault 匹配不到时是否回落到系统默认设备
-   */
-  async function switchSink(re: RegExp, fallback: string | null, allowDefault = false): Promise<boolean> {
-    if (!remoteAudioEl || typeof (remoteAudioEl as any).setSinkId !== 'function') {
-      return false
-    }
-    try {
-      const devices = await navigator.mediaDevices.enumerateDevices()
-      const outputs = devices.filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default')
-      const target = outputs.find((d) => re.test(d.label || ''))
-
-      if (target) {
-        await (remoteAudioEl as any).setSinkId(target.deviceId)
-        currentSinkId = target.deviceId
-        setRemoteVolume(1)
-        outputLabel.value = target.label || fallback || '已切换'
-        return true
-      }
-
-      if (allowDefault) {
-        await (remoteAudioEl as any).setSinkId('default')
-        currentSinkId = 'default'
-        setRemoteVolume(1)
-        outputLabel.value = fallback || '系统默认输出'
-        return true
-      }
-
-      if (fallback) outputLabel.value = `未找到${fallback}`
-      return false
-    } catch (e) {
-      return false
-    }
-  }
-
-  /**
-   * 扬声器 / 听筒切换
-   * 支持 setSinkId 的环境：真正切换输出设备
-   * 不支持的环境（iOS Safari）：退化为音量开关（Web Audio gain，可靠生效）
-   */
-  /**
    * 扬声器开关 = 静音/恢复对方的声音
    * 手机浏览器不提供听筒切换 API（系统级路由，网页无权控制），
    * 所以这个按钮只做静音远端，用 Web Audio gain 保证全平台可靠生效
    */
   function toggleSpeaker() {
     speakerMuted.value = !speakerMuted.value
-    setRemoteVolume(speakerMuted.value ? 0 : 1)
+    setRemoteVolume(speakerMuted.value ? 0 : remoteGainValue.value)
     outputLabel.value = speakerMuted.value ? '对方声音已关闭' : ''
   }
 
@@ -789,7 +1029,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       } catch (e) {}
       sidetoneSource = audioCtx.createMediaStreamSource(localStream)
       sidetoneGain = audioCtx.createGain()
-      sidetoneGain.gain.value = 0.35
+      sidetoneGain.gain.value = sidetoneVolume.value
       sidetoneSource.connect(sidetoneGain)
       sidetoneGain.connect(audioCtx.destination)
     } else {
@@ -799,6 +1039,15 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       } catch (e) {}
       sidetoneSource = null
       sidetoneGain = null
+    }
+  }
+
+  /** 设置耳返音量（0 ~ 1） */
+  function setSidetoneVolume(v: number) {
+    const safe = Math.max(0, Math.min(1, v))
+    sidetoneVolume.value = safe
+    if (sidetoneGain && audioCtx) {
+      sidetoneGain.gain.setTargetAtTime(safe, audioCtx.currentTime, 0.02)
     }
   }
 
@@ -815,6 +1064,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       }
       state.value = 'active'
       if (!startedAt.value) startedAt.value = Date.now()
+      scheduleAudioStats()
       stopRingtone()
     }
   }
@@ -825,6 +1075,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     if (bound) return
     bound = true
     bindDeviceChange()
+    document.addEventListener('visibilitychange', recoverAudio)
+    window.addEventListener('pageshow', recoverAudio)
     const ws = useWebSocketStore()
 
     // 收到呼叫
@@ -835,6 +1087,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       }
       peerUserId.value = data.from_user_id
       peerNickname.value = data.from_nickname
+      peerAvatar.value = data.from_avatar || ws.onlineUsers.find((user) => Number(user.user_id) === Number(data.from_user_id))?.avatar || ''
       state.value = 'ringing'
       errorMessage.value = ''
       // 提前准备 AudioContext，接听后立即可用
@@ -855,6 +1108,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       if (state.value !== 'calling') return
       stopRingtone()
       peerNickname.value = data.by_nickname || peerNickname.value
+      peerAvatar.value = data.by_avatar || peerAvatar.value
       state.value = 'connecting'
       try {
         await ensureAudioContext()
@@ -990,17 +1244,31 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
+  // ==================== 供 K 歌复用的接口 ====================
+
+  /** 供 K 歌复用已有的 AudioContext（Safari 每页最多约 4 个） */
+  async function ensureAudioContextForKaraoke(): Promise<AudioContext | null> {
+    return ensureAudioContext()
+  }
+
+  // ==================== 返回 ====================
   return {
     // 状态
     state,
     peerUserId,
     peerNickname,
+    peerAvatar,
     startedAt,
     muted,
     speakerMuted,
     sidetone,
+    sidetoneVolume,
     remoteGainValue,
-    audioMode,
+    localLevel,
+    remoteLevel,
+    remoteLevelVisible,
+    elementPlayback,
+    remotePlayBlocked,
     outputLabel,
     inputLabel,
     errorMessage,
@@ -1016,8 +1284,10 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     toggleMute,
     toggleSpeaker,
     toggleSidetone,
+    setSidetoneVolume,
     setRemoteGain,
-    setAudioMode,
+    resumeRemotePlayback,
+    ensureAudioContextForKaraoke,
     reset,
     markActive,
     clearError,

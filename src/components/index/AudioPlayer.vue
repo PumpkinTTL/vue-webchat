@@ -1,8 +1,13 @@
 <template>
   <div
     class="audio-bubble"
-    :class="{ 'is-playing': playing, 'is-error': error }"
-    @click.stop
+    :class="{ 'is-playing': playing, 'is-error': error, 'is-voice': voice }"
+    @click.stop="voice && toggle()"
+    @keydown.enter.self.prevent="toggle"
+    @keydown.space.self.prevent="toggle"
+    :tabindex="voice ? 0 : undefined"
+    :role="voice ? 'button' : undefined"
+    :aria-label="voice ? (error ? '语音播放失败，点击重试' : playing ? '暂停语音' : '播放语音') : undefined"
   >
     <!-- 播放 / 暂停 / 缓冲 -->
     <button
@@ -10,7 +15,7 @@
       :class="{ playing }"
       type="button"
       :aria-label="error ? '点击重试' : playing ? '暂停' : '播放'"
-      @click="toggle"
+      @click.stop="toggle"
     >
       <!-- 缓冲中 -->
       <svg v-if="buffering && playing" class="ab-spin" viewBox="0 0 24 24" fill="none">
@@ -31,11 +36,17 @@
     <!-- 信息 + 进度 -->
     <div class="ab-body">
       <div class="ab-head">
-        <span class="ab-name" :title="name || '音频'">{{ name || '音频' }}</span>
+        <span v-if="!voice" class="ab-name" :title="name || '音频'">{{ name || '音频' }}</span>
+        <svg v-else class="ab-voice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M5 10v4m5-7v10m5-13v16m5-12v8" stroke-linecap="round" />
+        </svg>
         <span class="ab-time">
+          <template v-if="voice">{{ Math.ceil(playing ? Math.max(0, duration - currentTime) : duration) }}″</template>
+          <template v-else>
           <span class="ab-cur">{{ fmt(currentTime) }}</span>
           <span class="ab-sep">/</span>
           <span class="ab-total">{{ fmt(duration) }}</span>
+          </template>
         </span>
         <button v-if="showSync" class="ab-sync" type="button" title="发起一起听" @click.stop="emitSync">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -53,27 +64,36 @@
         :aria-valuenow="Math.round(percent)"
         aria-valuemin="0"
         aria-valuemax="100"
-        @click="seek"
-        @mousedown="startDrag"
-        @touchstart.passive="startDrag"
+        aria-label="音频播放进度"
+        tabindex="0"
+        @click.stop
+        @pointerdown.stop.prevent="startDrag"
+        @pointermove.stop="onDragMove"
+        @pointerup.stop="onDragEnd"
+        @pointercancel="onDragEnd"
+        @lostpointercapture="onDragEnd"
+        @keydown.left.stop.prevent="seekBySeconds(-5)"
+        @keydown.right.stop.prevent="seekBySeconds(5)"
       >
         <div class="ab-bar" :style="{ width: percent + '%' }"></div>
         <div class="ab-thumb" :style="{ left: `clamp(7px, ${percent}%, calc(100% - 7px))` }"></div>
       </div>
     </div>
+    <span v-if="error" class="ab-error" role="status">播放失败，点按重试</span>
 
     <!-- 真正播放的 audio（无 controls，不会弹出系统播放器/跳转） -->
     <audio
       ref="audioEl"
       :src="src"
       preload="metadata"
+      playsinline
       @timeupdate="onTimeUpdate"
       @loadedmetadata="onLoaded"
       @durationchange="onLoaded"
       @waiting="buffering = true"
       @loadstart="buffering = true"
       @canplay="buffering = false"
-      @playing="buffering = false"
+      @playing="onPlaying"
       @ended="onEnded"
       @play="onPlay"
       @pause="onPause"
@@ -85,12 +105,15 @@
 <script setup lang="ts">
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { formatDuration } from '@/utils/video'
+import { decodeAudioDuration } from '@/utils/audio'
 import { claimPlayback, releasePlayback, setNowPlaying } from '@/utils/mediaPlayback'
 
-const props = withDefaults(defineProps<{ src?: string; name?: string; showSync?: boolean }>(), {
+const props = withDefaults(defineProps<{ src?: string; name?: string; showSync?: boolean; voice?: boolean; durationHint?: number }>(), {
   src: '',
   name: '',
-  showSync: true
+  showSync: true,
+  voice: false,
+  durationHint: 0
 })
 
 const emit = defineEmits<{
@@ -119,14 +142,21 @@ const trackEl = ref<HTMLElement>()
 const playing = ref(false)
 const buffering = ref(false)
 const currentTime = ref(0)
-const duration = ref(0)
+const mediaDuration = ref(0)
+const duration = computed(() => {
+  const hint = Number(props.durationHint)
+  return mediaDuration.value > 0 ? mediaDuration.value : Number.isFinite(hint) && hint > 0 ? hint : 0
+})
 const error = ref(false)
 const isDragging = ref(false)
 let retryCount = 0
 let retryTimer: ReturnType<typeof setTimeout> | null = null
+let durationRequest: AbortController | null = null
+let durationRequested = false
+let playRequest = 0
 
 const percent = computed(() => {
-  if (!duration.value) return 0
+  if (!Number.isFinite(duration.value) || duration.value <= 0) return 0
   return Math.min(100, (currentTime.value / duration.value) * 100)
 })
 
@@ -139,6 +169,8 @@ const toggle = () => {
   const el = audioEl.value
   if (!el) return
   if (el.paused) {
+    const request = ++playRequest
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
     // 全局互斥：暂停当前正在播放的任意媒体（音频或视频），确保同一时间只播一个
     claimPlayback(el)
     // 可恢复：这次点击即视为一次重试，清掉上次的错误态
@@ -147,13 +179,21 @@ const toggle = () => {
       try { el.load() } catch { /* ignore */ }
     }
     buffering.value = true
-    el.play().catch(() => { onError() })
+    el.play().catch(() => {
+      if (request !== playRequest) return
+      playing.value = false
+      buffering.value = false
+      error.value = true
+      releasePlayback(el)
+    })
   } else {
+    playRequest++
     el.pause()
   }
 }
 
 const onPlay = () => {
+  if (audioEl.value) claimPlayback(audioEl.value)
   playing.value = true
   error.value = false
   // 记录当前播放来源，供「一起听」发起时取用
@@ -162,15 +202,17 @@ const onPlay = () => {
   }
 }
 const onPause = () => { playing.value = false; buffering.value = false }
+const onPlaying = () => { playing.value = true; buffering.value = false; error.value = false }
 const onEnded = () => { playing.value = false; buffering.value = false; currentTime.value = 0; releasePlayback(audioEl.value!) }
 const onError = () => {
   playing.value = false
   buffering.value = false
+  error.value = true
+  if (audioEl.value) releasePlayback(audioEl.value)
   // 刚上传完时（尤其发送方）图床/CDN 可能还没就绪，播放器会瞬时 error。
   // 这里既保留「可点击重试」，也做有限次自动重试，避免要刷新页面才能播放。
   if (retryCount < 3) {
     retryCount++
-    error.value = false
     if (retryTimer) clearTimeout(retryTimer)
     retryTimer = setTimeout(() => {
       const el = audioEl.value
@@ -182,8 +224,22 @@ const onError = () => {
   }
 }
 const onLoaded = () => {
-  if (audioEl.value && isFinite(audioEl.value.duration)) {
-    duration.value = audioEl.value.duration
+  const el = audioEl.value
+  if (el && Number.isFinite(el.duration) && el.duration > 0) {
+    mediaDuration.value = el.duration
+  }
+  // 旧录音没有容器时长时，使用真实音频解码时长；不能拿已播放秒数当总时长。
+  if (!duration.value && !durationRequested && props.src) {
+    durationRequested = true
+    const controller = new AbortController()
+    durationRequest = controller
+    const timeout = setTimeout(() => controller.abort(), 15000)
+    fetch(props.src, { signal: controller.signal })
+      .then((response) => { if (!response.ok) throw new Error('音频读取失败'); return response.blob() })
+      .then(decodeAudioDuration)
+      .then((seconds) => { if (!controller.signal.aborted) mediaDuration.value = seconds })
+      .catch(() => {})
+      .finally(() => { clearTimeout(timeout); if (durationRequest === controller) durationRequest = null })
   }
   // 元数据加载成功说明资源可用，清掉错误与重试计数
   error.value = false
@@ -198,10 +254,15 @@ const onTimeUpdate = () => {
 watch(
   () => props.src,
   () => {
+    playRequest++
+    audioEl.value?.pause()
+    if (audioEl.value) releasePlayback(audioEl.value)
+    durationRequest?.abort()
+    durationRequested = false
     error.value = false
     buffering.value = false
     currentTime.value = 0
-    duration.value = 0
+    mediaDuration.value = 0
     playing.value = false
     retryCount = 0
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
@@ -215,30 +276,33 @@ const seekByClientX = (clientX: number) => {
   if (!el || !track || !duration.value) return
   const rect = track.getBoundingClientRect()
   const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
-  el.currentTime = ratio * duration.value
-  currentTime.value = el.currentTime
+  try {
+    el.currentTime = ratio * duration.value
+    currentTime.value = el.currentTime
+  } catch { /* 尚未获得可跳转的媒体范围 */ }
 }
 
-const seek = (e: MouseEvent) => seekByClientX(e.clientX)
-
-const onDragMove = (e: MouseEvent) => { if (isDragging.value) seekByClientX(e.clientX) }
-const onDragEnd = () => {
-  isDragging.value = false
-  window.removeEventListener('mousemove', onDragMove)
-  window.removeEventListener('mouseup', onDragEnd)
+const seekBySeconds = (offset: number) => {
+  const el = audioEl.value
+  if (!el || !duration.value) return
+  try { el.currentTime = Math.min(duration.value, Math.max(0, el.currentTime + offset)) } catch {}
 }
-const startDrag = () => {
+const onDragMove = (e: PointerEvent) => { if (isDragging.value) seekByClientX(e.clientX) }
+const onDragEnd = () => { isDragging.value = false }
+const startDrag = (e: PointerEvent) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return
   isDragging.value = true
-  window.addEventListener('mousemove', onDragMove)
-  window.addEventListener('mouseup', onDragEnd)
+  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  seekByClientX(e.clientX)
 }
 
 onBeforeUnmount(() => {
+  playRequest++
+  audioEl.value?.pause()
+  durationRequest?.abort()
   releasePlayback(audioEl.value!)
   isDragging.value = false
   if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
-  window.removeEventListener('mousemove', onDragMove)
-  window.removeEventListener('mouseup', onDragEnd)
 })
 </script>
 
@@ -385,6 +449,7 @@ $audio-accent-2: #8b5cf6;
 
 // ==================== 进度条 ====================
 .ab-track {
+  touch-action: none;
   position: relative;
   height: 6px;
   border-radius: 999px;
@@ -466,5 +531,35 @@ $audio-accent-2: #8b5cf6;
 
 :global(.dark-mode) .ab-track {
   background: rgba($audio-accent, 0.22);
+}
+
+.ab-error {
+  color: $danger-color;
+  font-size: $font-size-xs;
+}
+.ab-voice-icon { width: $spacing-lg; height: $spacing-lg; color: $primary-color; }
+.audio-bubble.is-voice {
+  min-width: $spacing-3xl * 2;
+  max-width: $spacing-3xl * 3;
+  gap: $spacing-sm;
+  padding: $spacing-sm $spacing-md;
+  border-color: transparent;
+  background: rgba($primary-color, 0.08);
+  box-shadow: none;
+  cursor: pointer;
+  flex-wrap: wrap;
+  .ab-play { width: $spacing-xl; height: $spacing-xl; background: $primary-color; box-shadow: none; }
+  .ab-body { gap: $spacing-sm; }
+  .ab-time { color: $text-secondary; font-size: $font-size-sm; }
+  .ab-track { background: rgba($primary-color, 0.15); height: $spacing-xs; }
+  .ab-bar { background: $primary-color; }
+  .ab-thumb { border-color: $primary-color; }
+  .ab-error { flex-basis: 100%; }
+}
+:global(.dark-mode) .audio-bubble.is-voice {
+  background: rgba($primary-color, 0.18);
+  border-color: transparent;
+  .ab-time { color: $text-secondary-dark; }
+  .ab-voice-icon { color: $primary-light; }
 }
 </style>
