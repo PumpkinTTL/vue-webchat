@@ -19,6 +19,13 @@ import {
  * active      通话中
  */
 export type CallState = 'idle' | 'calling' | 'ringing' | 'connecting' | 'active'
+export type CaptureProcessingKey = 'noiseSuppression' | 'echoCancellation' | 'autoGainControl'
+export type CaptureProcessingMode = 'default' | 'on' | 'off'
+export type SidetoneTone = 'natural' | 'warm'
+const CAPTURE_PROCESSING_KEYS: CaptureProcessingKey[] = ['noiseSuppression', 'echoCancellation', 'autoGainControl']
+const defaultCaptureModes = (): Record<CaptureProcessingKey, CaptureProcessingMode> => ({
+  noiseSuppression: 'default', echoCancellation: 'default', autoGainControl: 'default',
+})
 
 /** 免费 STUN：ICE 会并行尝试，多配几个提高打通率 */
 const ICE_SERVERS: RTCIceServer[] = [
@@ -53,6 +60,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   const sidetone = ref(false)
   /** 耳返音量（0~1，默认 0.35，避免首次打开时突然大声） */
   const sidetoneVolume = ref(0.35)
+  const sidetoneTone = ref<SidetoneTone>('natural')
   /** 当前使用的输出设备名（用于 UI 提示） */
   const outputLabel = ref<string>('')
   /** 当前使用的麦克风设备名 */
@@ -60,6 +68,15 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   const errorMessage = ref<string>('')
   /** 远端增益倍数（1.0 = 原始，最高 5.0） */
   const remoteGainValue = ref(1)
+  const voiceEnhancement = ref(true)
+  // 默认不改变现有采集；仅在用户主动选择时应用约束。
+  const captureModes = ref(defaultCaptureModes())
+  const captureSettings = ref<Partial<Record<CaptureProcessingKey, boolean>>>({})
+  const captureCapabilities = ref<Partial<Record<CaptureProcessingKey, boolean[]>>>({})
+  const processingBusy = ref(false)
+  const processingError = ref('')
+  const initialCaptureSettings = new WeakMap<MediaStreamTrack, Partial<Record<CaptureProcessingKey, boolean>>>()
+  let processingRequest = 0
   /** 本地麦克风实时电平（0~1），用来给“有没有在说话”的反馈 */
   const localLevel = ref(0)
   /** 远端音频实时电平（0~1）；iOS 走 audio 元素播放时无法测量 */
@@ -98,9 +115,14 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let lastResumeTry = 0
   let micSessionBoosted = false
   let audioStatsTimer: ReturnType<typeof setTimeout> | null = null
-  /** 耳返链路：本地麦克风 → sidetoneGain → 输出 */
+  /** 原声耳返直接输出；温暖音色仅添加本地滤波，不经过通话编码和网络。 */
   let sidetoneSource: MediaStreamAudioSourceNode | null = null
   let sidetoneGain: GainNode | null = null
+  let sidetoneEffects: AudioNode[] = []
+  let sidetoneClipCurve: Float32Array<ArrayBuffer> | null = null
+  let sidetoneRequest = 0
+  let sidetoneFadeTimer: ReturnType<typeof setTimeout> | null = null
+  let sidetoneFadingNodes: AudioNode[] = []
   let ringTimeoutTimer: ReturnType<typeof setTimeout> | null = null
   let connectWatchdog: ReturnType<typeof setTimeout> | null = null
   let bound = false
@@ -117,6 +139,9 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   // ==================== 清理 ====================
 
   function cleanupPeer() {
+    processingRequest++
+    sidetoneRequest++
+    clearSidetoneFade()
     if (micRecoveryTimer) { clearTimeout(micRecoveryTimer); micRecoveryTimer = null }
     stopLevelLoop()
     if (audioStatsTimer) {
@@ -156,12 +181,14 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       sidetoneSource?.disconnect()
       sidetoneGain?.disconnect()
     } catch (e) {}
+    for (const node of sidetoneEffects) { try { node.disconnect() } catch {} }
     remoteSource = null
     remoteGain = null
     remoteLimiter = null
     remoteEQ = null
     sidetoneSource = null
     sidetoneGain = null
+    sidetoneEffects = []
     if (audioCtx) {
       try {
         audioCtx.close()
@@ -204,6 +231,13 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     speakerMuted.value = false
     sidetone.value = false
     sidetoneVolume.value = 0.35
+    sidetoneTone.value = 'natural'
+    voiceEnhancement.value = true
+    captureModes.value = defaultCaptureModes()
+    captureSettings.value = {}
+    captureCapabilities.value = {}
+    processingBusy.value = false
+    processingError.value = ''
     outputLabel.value = ''
     inputLabel.value = ''
   }
@@ -211,6 +245,82 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   /** 清空提示 */
   function clearError() {
     errorMessage.value = ''
+  }
+
+  function refreshCaptureSettings(track: MediaStreamTrack) {
+    if (localStream?.getAudioTracks()[0] !== track) return
+    let settings: MediaTrackSettings = {}
+    let capabilities: MediaTrackCapabilities = {}
+    try { settings = track.getSettings?.() || {} } catch {}
+    try { capabilities = track.getCapabilities?.() || {} } catch {}
+    const actual: Partial<Record<CaptureProcessingKey, boolean>> = {}
+    const available: Partial<Record<CaptureProcessingKey, boolean[]>> = {}
+    for (const key of CAPTURE_PROCESSING_KEYS) {
+      if (typeof settings[key] === 'boolean') actual[key] = settings[key]
+      const values = capabilities[key]
+      if (Array.isArray(values)) available[key] = values.filter((value): value is boolean => typeof value === 'boolean')
+    }
+    captureSettings.value = actual
+    captureCapabilities.value = available
+  }
+
+  function canAdjustCapture(key: CaptureProcessingKey) {
+    const values = captureCapabilities.value[key]
+    return !!values?.includes(true) && values.includes(false)
+  }
+
+  async function initializeCaptureProcessing(track: MediaStreamTrack) {
+    refreshCaptureSettings(track)
+    initialCaptureSettings.set(track, { ...captureSettings.value })
+    let constraints: MediaTrackConstraints = {}
+    try { constraints = { ...track.getConstraints?.() } } catch {}
+    let changed = false
+    for (const key of CAPTURE_PROCESSING_KEYS) {
+      if (captureModes.value[key] === 'default') continue
+      if (canAdjustCapture(key)) {
+        constraints[key] = { exact: captureModes.value[key] === 'on' }
+        changed = true
+      } else captureModes.value[key] = 'default'
+    }
+    if (!changed) return
+    try {
+      await track.applyConstraints(constraints)
+    } catch {
+      if (localStream?.getAudioTracks()[0] !== track) return
+      captureModes.value = defaultCaptureModes()
+      processingError.value = '麦克风恢复后已使用设备默认处理'
+    }
+    refreshCaptureSettings(track)
+  }
+
+  async function setCaptureProcessing(key: CaptureProcessingKey, mode: CaptureProcessingMode) {
+    if (!CAPTURE_PROCESSING_KEYS.includes(key) || !['default', 'on', 'off'].includes(mode)) return
+    const track = localStream?.getAudioTracks()[0]
+    if (!track || track.readyState !== 'live' || processingBusy.value || micRecoveryPending || !canAdjustCapture(key)) return
+    const request = ++processingRequest
+    const previous = { ...track.getConstraints() }
+    const constraints: MediaTrackConstraints = { ...previous }
+    const desired = mode === 'default' ? initialCaptureSettings.get(track)?.[key] : mode === 'on'
+    if (desired === undefined) delete constraints[key]
+    else constraints[key] = { exact: desired }
+    processingBusy.value = true
+    processingError.value = ''
+    try {
+      // 在现有音轨上调整，不额外申请麦克风，也不重建通话。
+      await track.applyConstraints(constraints)
+      if (request !== processingRequest || localStream?.getAudioTracks()[0] !== track) return
+      refreshCaptureSettings(track)
+      if (desired !== undefined && captureSettings.value[key] !== desired) throw new Error('设置未生效')
+      captureModes.value[key] = mode
+    } catch {
+      if (request !== processingRequest || localStream?.getAudioTracks()[0] !== track) return
+      try { await track.applyConstraints(previous) } catch {}
+      if (request !== processingRequest || localStream?.getAudioTracks()[0] !== track) return
+      refreshCaptureSettings(track)
+      processingError.value = '当前设备未能应用此设置，已尝试恢复原设置'
+    } finally {
+      if (request === processingRequest) processingBusy.value = false
+    }
   }
 
   // ==================== 设备 ====================
@@ -289,7 +399,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         },
         video: false,
       }
-      // iOS 先用最小约束，成功后再尝试应用通话参数
+      // iOS 默认保留系统采集设置，用户可在通话设置里选择受支持的处理。
       const firstConstraints: MediaStreamConstraints = isIOS
         ? { audio: true, video: false }
         : fullConstraints
@@ -326,6 +436,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       const track = localStream.getAudioTracks()[0]
       if (track) {
         inputLabel.value = track.label || '默认麦克风'
+        await initializeCaptureProcessing(track)
         watchMicTrack(track)
       }
       void collectMicDiagnostic('voice-call-request-success', undefined, {
@@ -359,7 +470,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     const previous = localStream
     const conn = pc
     const track = previous?.getAudioTracks()[0]
-    if (!previous || !conn || !track || micRecoveryPending || document.visibilityState === 'hidden') return
+    if (!previous || !conn || !track || micRecoveryPending || processingBusy.value || document.visibilityState === 'hidden') return
     if (track.readyState === 'live' && !track.muted) return
     micRecoveryPending = true
     let replacement: MediaStream | null = null
@@ -384,15 +495,16 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       localStream = replacement
       watchMicTrack(next)
       inputLabel.value = next.label || '默认麦克风'
-      for (const node of [localLevelSource, localLevelAnalyser, localLevelSink, sidetoneSource, sidetoneGain]) {
+      await initializeCaptureProcessing(next)
+      if (localStream !== replacement || pc !== conn) return
+      for (const node of [localLevelSource, localLevelAnalyser, localLevelSink]) {
         try { node?.disconnect() } catch {}
       }
       localLevelSource = null
       localLevelAnalyser = null
       localLevelSink = null
-      sidetoneSource = null
-      sidetoneGain = null
-      if (sidetone.value) { sidetone.value = false; void toggleSidetone() }
+      releaseSidetoneGraph(false)
+      if (sidetone.value) void startSidetoneGraph()
       previous.getTracks().forEach((item) => item.stop())
       errorMessage.value = ''
     } catch {
@@ -490,14 +602,14 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
       remoteSource = audioCtx.createMediaStreamSource(stream)
 
-      // 人声增强 EQ：轻微提升 2-5kHz 让语音更清晰，衰减低频轰鸣
+      // 人声增强 EQ：轻微提升清晰度；用户可关闭以保留原始频率响应。
       if (!remoteEQ) {
         remoteEQ = audioCtx.createBiquadFilter()
         remoteEQ.type = 'peaking'
         remoteEQ.frequency.value = 3000  // 人声清晰度的关键频段
         remoteEQ.Q.value = 1.0
-        remoteEQ.gain.value = 2          // +2dB 温和提升，过度会刺耳
       }
+      remoteEQ.gain.value = voiceEnhancement.value ? 2 : 0
 
       remoteGain = audioCtx.createGain()
       remoteGain.gain.value = speakerMuted.value ? 0 : remoteGainValue.value
@@ -724,6 +836,13 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     setRemoteVolume(safe)
   }
 
+  function setVoiceEnhancement(enabled: boolean) {
+    voiceEnhancement.value = enabled
+    if (remoteEQ && audioCtx) remoteEQ.gain.setTargetAtTime(enabled ? 2 : 0, audioCtx.currentTime, 0.03)
+    // iOS 只有用户主动开启增强时才切换到 Web Audio；默认原生播放不受影响。
+    if (enabled && remoteStream && !remoteGain) setRemoteGain(remoteGainValue.value)
+  }
+
   /** 选中「最好的」输出设备：优先耳机类设备，其次系统默认 */
   async function applyBestOutput() {
     if (!remoteAudioEl || typeof (remoteAudioEl as any).setSinkId !== 'function') {
@@ -782,9 +901,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       const params = sender.getParameters()
 
       // 码率上限
-      if (!params.encodings || params.encodings.length === 0) {
-        params.encodings = [{}]
-      }
+      if (!params.encodings?.length) return
       params.encodings[0].maxBitrate = 128 * 1024
 
       await sender.setParameters(params)
@@ -913,7 +1030,6 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     await ensureAudioContext()
     pc = createPeer()
     addLocalTracks(pc!)
-    void applyHighQualityAudio()
     startConnectWatchdog()
   }
 
@@ -936,7 +1052,9 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       if (!audioCtx) {
         const Ctx = window.AudioContext || (window as any).webkitAudioContext
         if (!Ctx) return null
-        audioCtx = new Ctx()
+        // 使用设备原生采样率，避免为耳返强制切换采样率；旧 Safari 不接受选项时回退。
+        try { audioCtx = new Ctx({ latencyHint: 'interactive' }) }
+        catch { audioCtx = new Ctx() }
         audioCtx!.onstatechange = () => {
           syncRemotePlaybackRoute()
           if (audioCtx?.state === 'running') remotePlayBlocked.value = false
@@ -1010,35 +1128,120 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
    * 耳返开关：把本地麦克风回放给自己
    * 注意：不戴耳机时会产生啸叫（麦克风拾到扬声器输出），建议仅耳机场景使用
    */
+  function clearSidetoneFade() {
+    if (sidetoneFadeTimer) { clearTimeout(sidetoneFadeTimer); sidetoneFadeTimer = null }
+    for (const node of sidetoneFadingNodes) { try { node.disconnect() } catch {} }
+    sidetoneFadingNodes = []
+  }
+
+  function releaseSidetoneGraph(fade: boolean) {
+    clearSidetoneFade()
+    sidetoneFadingNodes = [sidetoneSource, sidetoneGain, ...sidetoneEffects].filter((node): node is NonNullable<typeof node> => !!node)
+    if (fade && sidetoneGain && audioCtx?.state === 'running') {
+      sidetoneGain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.01)
+      sidetoneFadeTimer = setTimeout(clearSidetoneFade, 60)
+    } else clearSidetoneFade()
+    sidetoneSource = null
+    sidetoneGain = null
+    sidetoneEffects = []
+  }
+
+  async function startSidetoneGraph() {
+    const request = ++sidetoneRequest
+    const stream = localStream
+    const ctx = await ensureAudioContext()
+    if (request !== sidetoneRequest || localStream !== stream || !sidetone.value) return
+    if (!ctx || ctx.state !== 'running' || !stream) {
+      sidetone.value = false
+      processingError.value = '耳返暂不可用，请重新点按开启'
+      return
+    }
+    const nodes: AudioNode[] = []
+    try {
+      const source = ctx.createMediaStreamSource(stream)
+      nodes.push(source)
+      const gain = ctx.createGain()
+      nodes.push(gain)
+      gain.gain.setValueAtTime(0, ctx.currentTime)
+      const effects: AudioNode[] = []
+      if (sidetoneTone.value === 'warm') {
+        const highpass = ctx.createBiquadFilter()
+        nodes.push(highpass)
+        highpass.type = 'highpass'
+        highpass.frequency.value = 50
+        highpass.Q.value = Math.SQRT1_2
+        const warmth = ctx.createBiquadFilter()
+        nodes.push(warmth)
+        warmth.type = 'lowshelf'
+        warmth.frequency.value = 180
+        warmth.gain.value = 1.5
+        const softness = ctx.createBiquadFilter()
+        nodes.push(softness)
+        softness.type = 'highshelf'
+        softness.frequency.value = 6500
+        softness.gain.value = -0.75
+        // 逐采样软限幅，只作用于接近满幅的峰值；无前瞻延迟、无过采样缓冲。
+        const clip = ctx.createWaveShaper()
+        nodes.push(clip)
+        if (!sidetoneClipCurve) {
+          sidetoneClipCurve = new Float32Array(4097)
+          for (let i = 0; i < sidetoneClipCurve.length; i++) {
+            const x = i * 2 / (sidetoneClipCurve.length - 1) - 1
+            const amplitude = Math.abs(x)
+            sidetoneClipCurve[i] = amplitude <= 0.85 ? x : Math.sign(x) * (0.85 + 0.13 * Math.tanh((amplitude - 0.85) / 0.13))
+          }
+        }
+        clip.curve = sidetoneClipCurve
+        clip.oversample = 'none'
+        source.connect(highpass)
+        highpass.connect(warmth)
+        warmth.connect(softness)
+        softness.connect(gain)
+        gain.connect(clip)
+        clip.connect(ctx.destination)
+        effects.push(highpass, warmth, softness, clip)
+      } else {
+        // 最短原声路径：保留声音动态，没有压缩器前瞻或额外分帧。
+        source.connect(gain)
+        gain.connect(ctx.destination)
+      }
+      releaseSidetoneGraph(true)
+      sidetoneSource = source
+      sidetoneGain = gain
+      sidetoneEffects = effects
+      gain.gain.setTargetAtTime(sidetoneVolume.value, ctx.currentTime, 0.01)
+    } catch {
+      for (const node of nodes) { try { node.disconnect() } catch {} }
+      if (sidetoneSource) {
+        processingError.value = '未能切换耳返音色，已保留原耳返'
+      } else if (sidetoneTone.value === 'warm') {
+        sidetoneTone.value = 'natural'
+        processingError.value = '设备暂不支持温暖音色，已回退原声耳返'
+        await startSidetoneGraph()
+      } else {
+        sidetone.value = false
+        processingError.value = '当前设备未能开启耳返'
+      }
+    }
+  }
+
   async function toggleSidetone() {
     sidetone.value = !sidetone.value
+    if (sidetone.value) await startSidetoneGraph()
+    else {
+      sidetoneRequest++
+      releaseSidetoneGraph(true)
+    }
+  }
 
+  async function setSidetoneTone(tone: SidetoneTone) {
+    if (tone !== 'natural' && tone !== 'warm') return
+    const previous = sidetoneTone.value
+    sidetoneTone.value = tone
     if (sidetone.value) {
-      if (!audioCtx) {
-        const Ctx = window.AudioContext || (window as any).webkitAudioContext
-        if (!Ctx) {
-          sidetone.value = false
-          return
-        }
-        audioCtx = new Ctx()
-      }
-      if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {})
-      if (!localStream) return
-      try {
-        sidetoneSource?.disconnect()
-      } catch (e) {}
-      sidetoneSource = audioCtx.createMediaStreamSource(localStream)
-      sidetoneGain = audioCtx.createGain()
-      sidetoneGain.gain.value = sidetoneVolume.value
-      sidetoneSource.connect(sidetoneGain)
-      sidetoneGain.connect(audioCtx.destination)
-    } else {
-      try {
-        sidetoneSource?.disconnect()
-        sidetoneGain?.disconnect()
-      } catch (e) {}
-      sidetoneSource = null
-      sidetoneGain = null
+      const oldSource = sidetoneSource
+      await startSidetoneGraph()
+      if (oldSource && sidetoneSource === oldSource && sidetoneTone.value === tone) sidetoneTone.value = previous
     }
   }
 
@@ -1114,7 +1317,6 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         await ensureAudioContext()
         pc = createPeer()
         addLocalTracks(pc!)
-        void applyHighQualityAudio()
         const offer = await pc.createOffer()
         await pc.setLocalDescription(offer)
         ws.voiceSignal({ type: 'offer', sdp: pc.localDescription })
@@ -1142,9 +1344,11 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
           await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp))
           const answer = await pc.createAnswer()
           await pc.setLocalDescription(answer)
+          void applyHighQualityAudio()
           ws.voiceSignal({ type: 'answer', sdp: pc.localDescription })
         } else if (payload?.type === 'answer') {
           await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp))
+          void applyHighQualityAudio()
         } else if (payload?.type === 'candidate') {
           await pc.addIceCandidate(new RTCIceCandidate(payload.candidate))
         }
@@ -1263,7 +1467,13 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     speakerMuted,
     sidetone,
     sidetoneVolume,
+    sidetoneTone,
     remoteGainValue,
+    voiceEnhancement,
+    captureModes,
+    captureSettings,
+    processingBusy,
+    processingError,
     localLevel,
     remoteLevel,
     remoteLevelVisible,
@@ -1285,7 +1495,11 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     toggleSpeaker,
     toggleSidetone,
     setSidetoneVolume,
+    setSidetoneTone,
     setRemoteGain,
+    setVoiceEnhancement,
+    canAdjustCapture,
+    setCaptureProcessing,
     resumeRemotePlayback,
     ensureAudioContextForKaraoke,
     reset,
