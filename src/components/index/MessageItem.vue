@@ -298,37 +298,9 @@
                   <video v-else :src="videoUrl" controls preload="metadata" class="video-player" @play="onVideoPlay"></video>
                 </template>
               </div>
-              <!-- 音频消息 -->
+              <!-- 音频消息：先显示本地音频气泡，上传进度由消息状态 loading 反馈 -->
               <div v-else-if="message.type === 'audio'" class="audio-wrapper" @click.stop>
-                <!-- 上传中：显示占位容器 -->
-                <div v-if="message.status === 'sending' && uploadProgress !== undefined"
-                  class="video-upload-placeholder">
-                  <div class="video-upload-content">
-                    <div class="video-upload-icon">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M9 18V5l12-2v13" stroke-linecap="round" stroke-linejoin="round"/>
-                        <circle cx="6" cy="18" r="3"/>
-                        <circle cx="18" cy="16" r="3"/>
-                      </svg>
-                    </div>
-                    <div class="video-upload-text">音频上传中...</div>
-                    <!-- 圆形进度环 -->
-                    <div class="progress-ring">
-                      <svg viewBox="0 0 100 100">
-                        <circle cx="50" cy="50" r="42" fill="none" stroke="rgba(255, 255, 255, 0.15)"
-                          stroke-width="6" />
-                        <circle cx="50" cy="50" r="42" fill="none" stroke="#3B82F6" stroke-width="6"
-                          stroke-linecap="round" :stroke-dasharray="circumference"
-                          :stroke-dashoffset="progressOffset" />
-                      </svg>
-                      <div class="progress-text">{{ Math.round(uploadProgress) }}%</div>
-                    </div>
-                  </div>
-                </div>
-                <!-- 上传完成：显示音频 -->
-                <template v-else>
-                  <AudioPlayer :src="audioUrl" :name="message.audioName" :duration-hint="message.audioDuration" :voice="isVoiceMessage" :show-sync="!isVoiceMessage" @sync="onAudioSync" />
-                </template>
+                <AudioPlayer :src="audioUrl" :name="message.audioName" :duration-hint="message.audioDuration" :voice="isVoiceMessage" :show-sync="!isVoiceMessage" @sync="onAudioSync" />
               </div>
               <!-- 文件（若为音频则在气泡内播放，否则可下载） -->
               <div v-else-if="message.type === 'file'" class="file-message"

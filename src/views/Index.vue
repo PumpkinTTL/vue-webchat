@@ -295,12 +295,14 @@ const autoRefresh = ref(false)
 let autoRefreshTimer: ReturnType<typeof setInterval> | null = null
 
 const switchTab = (tab: AppTabKey) => {
+  clearBondNotification()
   activeTab.value = tab
   if (isMobile.value) mobileChatOpen.value = false
   persistShellState()
 }
 
 const closeMobileChat = () => {
+  clearBondNotification()
   mobileChatOpen.value = false
   persistShellState()
 }
@@ -334,6 +336,11 @@ const unreadRoomCount = computed(() =>
 
 const showChat = computed(() => activeTab.value === 'messages' && (!isMobile.value || mobileChatOpen.value))
 
+// 只有聊天页真正可见时才允许弹羁绊上线提醒
+const isRoomVisible = computed(
+  () => !!currentRoom.value?.id && activeTab.value === 'messages' && (!isMobile.value || mobileChatOpen.value)
+)
+
 // 聊天记录 / 媒体库 / 统计面板
 const showHistoryPanel = ref(false)
 const handleOpenHistory = () => {
@@ -362,6 +369,14 @@ const showBondNotification = ref(false)
 let bondNotificationTimer: ReturnType<typeof setTimeout> | null = null
 // 记录已显示过羁绊连接通知的房间（会话级别，刷新清空）
 const shownBondNotificationRooms = new Set<number>()
+
+const clearBondNotification = () => {
+  showBondNotification.value = false
+  if (bondNotificationTimer) {
+    clearTimeout(bondNotificationTimer)
+    bondNotificationTimer = null
+  }
+}
 
 // 触发爱心飘出动画（只在两人都在线时触发）
 const triggerFloatingHearts = () => {
@@ -535,14 +550,15 @@ onMounted(async () => {
         if (previousOnline === 1 && users.length === 2) {
           intimacyStore.startInteraction()
           
-          // 显示羁绊通知
-          if (!shownBondNotificationRooms.has(roomId)) {
+          // 显示羁绊通知（仅聊天页可见时）
+          if (isRoomVisible.value && !shownBondNotificationRooms.has(roomId)) {
             const showBondEffect = localStorage.getItem('intimacy_show_bond_effect')
             if (showBondEffect !== '0') {
               if (bondNotificationTimer) {
                 clearTimeout(bondNotificationTimer)
               }
               bondNotificationTimer = setTimeout(() => {
+                if (!isRoomVisible.value) return
                 showBondNotification.value = true
                 shownBondNotificationRooms.add(roomId)
               }, 500)
@@ -679,10 +695,11 @@ watch(() => wsStore.onlineCount, (count, oldCount) => {
     
     // 检查是否应该显示羁绊上线提醒
     // 条件：私密房间 + 有亲密度 + 从1人变成2人（对方刚上线）+ 未显示过
-    if (currentRoom.value.isPrivate && 
-        intimacyStore.currentIntimacy && 
+    if (isRoomVisible.value &&
+        currentRoom.value.isPrivate &&
+        intimacyStore.currentIntimacy &&
         currentRoom.value.totalUsers === 2 &&
-        previousOnline === 1 && 
+        previousOnline === 1 &&
         count === 2 &&
         !shownBondNotificationRooms.has(currentRoom.value.id)) {
       
@@ -694,6 +711,7 @@ watch(() => wsStore.onlineCount, (count, oldCount) => {
         }
         // 延迟500ms显示，让爱心点亮动画先完成
         bondNotificationTimer = setTimeout(() => {
+          if (!isRoomVisible.value) return
           showBondNotification.value = true
           // 标记这个房间已显示过通知
           shownBondNotificationRooms.add(currentRoom.value!.id)
@@ -800,13 +818,16 @@ const loadUserRooms = async (restoreView = false) => {
 
 // ==================== 消息加载 ====================
 
+let messageLoadSeq = 0
 const loadRoomMessages = async (roomId: number) => {
+  const seq = ++messageLoadSeq
   messagesLoading.value = true
   chatStore.clearMessages()
   currentPage.value = 1
 
   try {
     const result = await getMessageList(roomId, 1, 100)
+    if (seq !== messageLoadSeq || currentRoom.value?.id !== roomId) return
     if (result.code === 0 && result.data) {
       const serverUrl = import.meta.env.VITE_SERVER_URL || ''
 
@@ -911,10 +932,11 @@ const loadRoomMessages = async (roomId: number) => {
       }, 1500)
     }
   } catch (error) {
+    if (seq !== messageLoadSeq) return
     console.error('加载消息失败:', error)
     message.error('加载消息失败')
   } finally {
-    messagesLoading.value = false
+    if (seq === messageLoadSeq) messagesLoading.value = false
   }
 }
 
@@ -1313,11 +1335,7 @@ const handleSelectRoom = async (
     // 重置亲密度相关状态
     intimacyStore.resetInteraction()
     showIntimacyPanel.value = false
-    showBondNotification.value = false
-    if (bondNotificationTimer) {
-      clearTimeout(bondNotificationTimer)
-      bondNotificationTimer = null
-    }
+    clearBondNotification()
   }
 
   // 切换房间时重置人数为0，等待WebSocket更新
@@ -1368,9 +1386,10 @@ const handleSelectRoom = async (
     nextTick(() => {
       setTimeout(() => {
         
-        if (currentRoom.value?.id === roomId && 
-            currentRoom.value.isPrivate && 
-            intimacyStore.currentIntimacy && 
+        if (isRoomVisible.value &&
+            currentRoom.value?.id === roomId &&
+            currentRoom.value.isPrivate &&
+            intimacyStore.currentIntimacy &&
             currentRoom.value.totalUsers === 2 &&
             currentRoom.value.onlineUsers === 2) {
           intimacyStore.startInteraction()
@@ -1383,6 +1402,7 @@ const handleSelectRoom = async (
                 clearTimeout(bondNotificationTimer)
               }
               bondNotificationTimer = setTimeout(() => {
+                if (!isRoomVisible.value) return
                 showBondNotification.value = true
                 shownBondNotificationRooms.add(roomId)
               }, 500)
@@ -1434,6 +1454,8 @@ const handleLeaveRoomAction = async (room: any) => {
       if (currentRoom.value?.id === room.id) {
         currentRoom.value = null
         mobileChatOpen.value = false
+        messagesLoading.value = false
+        clearBondNotification()
         localStorage.removeItem('currentRoomId')
         persistShellState()
         chatStore.clearMessages()

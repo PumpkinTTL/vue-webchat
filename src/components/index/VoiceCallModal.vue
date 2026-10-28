@@ -94,7 +94,9 @@ const inSessionControls = computed(() => call.state === 'active' || call.state =
 const canMinimize = computed(() => call.isBusy && call.state !== 'ringing')
 
 function minimize() {
-  if (canMinimize.value) minimized.value = true
+  if (!canMinimize.value) return
+  showSoundSettings.value = false
+  minimized.value = true
 }
 
 function expand() {
@@ -133,7 +135,7 @@ function expand() {
       </div>
 
       <!-- 全屏通话 -->
-      <div v-else-if="call.isBusy" key="full" class="vc-full" :class="{ 'vc-full--settings': showSoundSettings }">
+      <div v-else-if="call.isBusy" key="full" class="vc-full">
         <header class="vc-full__top">
           <button v-if="canMinimize" class="vc-top-btn" aria-label="缩小通话" @click="minimize">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -223,57 +225,6 @@ function expand() {
             @click="showSoundSettings = !showSoundSettings"
           >声音设置 {{ showSoundSettings ? '⌃' : '⌄' }}</button>
 
-          <section v-if="call.state === 'active' && showSoundSettings" id="voice-sound-settings" class="vc-settings" aria-label="声音设置">
-            <p class="vc-settings__hint">仅调整本次通话，设备不支持的选项由系统管理。</p>
-            <label v-for="control in captureControls" :key="control.key" class="vc-settings__row">
-              <span class="vc-settings__label">
-                <span>{{ control.label }}</span>
-                <small>{{ captureStatus(control.key) }}</small>
-              </span>
-              <select
-                :value="call.captureModes[control.key]"
-                :aria-label="control.label"
-                :disabled="call.processingBusy || !call.canAdjustCapture(control.key)"
-                @change="changeCapture(control.key, $event)"
-              >
-                <option value="default">设备默认</option>
-                <option value="on">开启</option>
-                <option value="off">关闭</option>
-              </select>
-            </label>
-            <label class="vc-settings__row">
-              <span class="vc-settings__label">
-                <span>人声清晰度增强</span>
-                <small>{{ call.elementPlayback ? '当前使用系统播放' : '仅调整你听到的对方声音' }}</small>
-              </span>
-              <input type="checkbox" :checked="call.voiceEnhancement && !call.elementPlayback" @change="call.setVoiceEnhancement(($event.target as HTMLInputElement).checked)" />
-            </label>
-            <label class="vc-settings__row">
-              <span class="vc-settings__label"><span>耳返</span><small>听到自己的声音，建议佩戴耳机</small></span>
-              <input type="checkbox" :checked="call.sidetone" @change="call.toggleSidetone()" />
-            </label>
-            <label class="vc-settings__row">
-              <span class="vc-settings__label"><span>耳返音色</span><small>只调整自己听到的声音</small></span>
-              <select :value="call.sidetoneTone" aria-label="耳返音色" @change="call.setSidetoneTone(($event.target as HTMLSelectElement).value as SidetoneTone)">
-                <option value="natural">原声 · 最低延迟</option>
-                <option value="warm">温暖 · 饱满柔和</option>
-              </select>
-            </label>
-            <label class="vc-settings__row">
-              <span class="vc-settings__label">耳返音量</span>
-              <input
-                type="range" min="0" max="1" step="0.05"
-                aria-label="耳返音量"
-                :disabled="!call.sidetone"
-                :value="call.sidetoneVolume"
-                @input="call.setSidetoneVolume(Number(($event.target as HTMLInputElement).value))"
-              />
-              <output>{{ Math.round(call.sidetoneVolume * 100) }}%</output>
-            </label>
-            <p class="vc-settings__hint">iPhone/iPad 建议使用有线耳机；蓝牙耳机的额外延迟由设备和系统决定。</p>
-            <p v-if="call.processingBusy" class="vc-settings__hint" role="status">正在调整声音…</p>
-            <p v-if="call.processingError" class="vc-settings__error" role="status">{{ call.processingError }}</p>
-          </section>
         </main>
 
         <footer class="vc-full__controls">
@@ -362,6 +313,78 @@ function expand() {
             </button>
           </template>
         </footer>
+
+        <Transition name="vc-sheet">
+          <div
+            v-if="call.state === 'active' && showSoundSettings"
+            class="vc-sheet-backdrop"
+            @click.self="showSoundSettings = false"
+          >
+            <section
+              id="voice-sound-settings"
+              class="vc-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-label="声音设置"
+            >
+              <header class="vc-sheet__head">
+                <h2>声音设置</h2>
+                <button type="button" class="vc-sheet__close" @click="showSoundSettings = false">完成</button>
+              </header>
+              <div class="vc-sheet__body vc-settings">
+                <p class="vc-settings__hint">仅调整本次通话，设备不支持的选项由系统管理。</p>
+                <label v-for="control in captureControls" :key="control.key" class="vc-settings__row">
+                  <span class="vc-settings__label">
+                    <span>{{ control.label }}</span>
+                    <small>{{ captureStatus(control.key) }}</small>
+                  </span>
+                  <select
+                    :value="call.captureModes[control.key]"
+                    :aria-label="control.label"
+                    :disabled="call.processingBusy || !call.canAdjustCapture(control.key)"
+                    @change="changeCapture(control.key, $event)"
+                  >
+                    <option value="default">设备默认</option>
+                    <option value="on">开启</option>
+                    <option value="off">关闭</option>
+                  </select>
+                </label>
+                <label class="vc-settings__row">
+                  <span class="vc-settings__label">
+                    <span>人声清晰度增强</span>
+                    <small>{{ call.elementPlayback ? '当前使用系统播放' : '仅调整你听到的对方声音' }}</small>
+                  </span>
+                  <input type="checkbox" :checked="call.voiceEnhancement && !call.elementPlayback" @change="call.setVoiceEnhancement(($event.target as HTMLInputElement).checked)" />
+                </label>
+                <label class="vc-settings__row">
+                  <span class="vc-settings__label"><span>耳返</span><small>听到自己的声音，建议佩戴耳机</small></span>
+                  <input type="checkbox" :checked="call.sidetone" @change="call.toggleSidetone()" />
+                </label>
+                <label class="vc-settings__row">
+                  <span class="vc-settings__label"><span>耳返音色</span><small>只调整自己听到的声音</small></span>
+                  <select :value="call.sidetoneTone" aria-label="耳返音色" @change="call.setSidetoneTone(($event.target as HTMLSelectElement).value as SidetoneTone)">
+                    <option value="natural">原声 · 最低延迟</option>
+                    <option value="warm">温暖 · 饱满柔和</option>
+                  </select>
+                </label>
+                <label class="vc-settings__row">
+                  <span class="vc-settings__label">耳返音量</span>
+                  <input
+                    type="range" min="0" max="1" step="0.05"
+                    aria-label="耳返音量"
+                    :disabled="!call.sidetone"
+                    :value="call.sidetoneVolume"
+                    @input="call.setSidetoneVolume(Number(($event.target as HTMLInputElement).value))"
+                  />
+                  <output>{{ Math.round(call.sidetoneVolume * 100) }}%</output>
+                </label>
+                <p class="vc-settings__hint">iPhone/iPad 建议使用有线耳机；蓝牙耳机的额外延迟由设备和系统决定。</p>
+                <p v-if="call.processingBusy" class="vc-settings__hint" role="status">正在调整声音…</p>
+                <p v-if="call.processingError" class="vc-settings__error" role="status">{{ call.processingError }}</p>
+              </div>
+            </section>
+          </div>
+        </Transition>
       </div>
   </Teleport>
 </template>
@@ -483,11 +506,6 @@ function expand() {
   text-align: center;
 }
 
-.vc-full--settings .vc-full__body {
-  justify-content: flex-start;
-  overflow-y: auto;
-}
-.vc-full--settings .vc-full__body > * { flex-shrink: 0; }
 .vc-settings-toggle {
   padding: $spacing-sm $spacing-md;
   border: none;
@@ -498,12 +516,72 @@ function expand() {
   cursor: pointer;
   &:focus-visible { outline: 2px solid $primary-light; }
 }
+
+.vc-sheet-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.46);
+}
+
+.vc-sheet {
+  width: min(440px, 100%);
+  max-height: 78vh;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid $border-base;
+  border-bottom: none;
+  border-radius: $border-radius-xl $border-radius-xl 0 0;
+  background: $bg-color-elevated;
+  color: $text-primary;
+  box-shadow: $box-shadow-xl;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  overflow: hidden;
+}
+
+.vc-sheet__head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $spacing-md;
+  padding: $spacing-md $spacing-lg;
+  border-bottom: 1px solid $border-light;
+
+  h2 {
+    margin: 0;
+    font-size: $font-size-lg;
+    font-weight: $font-weight-semibold;
+    color: $text-primary;
+  }
+}
+
+.vc-sheet__close {
+  padding: $spacing-sm;
+  border: none;
+  background: transparent;
+  color: $primary-color;
+  font-size: $font-size-sm;
+  font-weight: $font-weight-medium;
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid $primary-color;
+    outline-offset: 2px;
+  }
+}
+
+.vc-sheet__body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .vc-settings {
-  width: 100%;
-  padding: $spacing-md;
-  border: 1px solid var(--vc-border);
-  border-radius: $border-radius-base;
-  background: var(--vc-card);
+  padding: 0 $spacing-lg $spacing-md;
   text-align: left;
   color: var(--vc-text);
   font-size: $font-size-sm;
@@ -525,10 +603,10 @@ function expand() {
     max-width: 50%;
     min-height: $spacing-xl + $spacing-xs;
     padding: $spacing-xs $spacing-sm;
-    border: 1px solid var(--vc-border);
+    border: 1px solid $border-base;
     border-radius: $border-radius-sm;
-    background: var(--vc-card);
-    color: var(--vc-text);
+    background: $bg-color-elevated;
+    color: $text-primary;
     font: inherit;
     &:disabled { opacity: 0.6; }
   }
@@ -537,7 +615,57 @@ function expand() {
   input[type='range'] { flex: 1; min-width: 0; }
   output { min-width: $spacing-xl + $spacing-xs; text-align: right; font-variant-numeric: tabular-nums; }
 }
-.dark-mode .vc-settings { background: $bg-color-elevated-dark; color: $text-primary-dark; border-color: $border-base-dark; }
+.dark-mode .vc-sheet {
+  background: $bg-color-elevated-dark;
+  color: $text-primary-dark;
+  border-color: $border-base-dark;
+}
+
+.dark-mode .vc-sheet__head {
+  border-color: $border-base-dark;
+
+  h2 {
+    color: $text-primary-dark;
+  }
+}
+
+.dark-mode .vc-sheet__close {
+  color: $primary-light;
+}
+
+.dark-mode .vc-settings select {
+  background: $bg-color-elevated-dark;
+  color: $text-primary-dark;
+  border-color: $border-base-dark;
+}
+
+.vc-sheet-enter-active,
+.vc-sheet-leave-active {
+  transition: opacity $transition-fast;
+}
+
+.vc-sheet-enter-from,
+.vc-sheet-leave-to {
+  opacity: 0;
+}
+
+@media (min-width: 769px) {
+  .vc-sheet-backdrop {
+    align-items: center;
+    padding: $spacing-lg;
+  }
+
+  .vc-sheet {
+    width: min(420px, calc(100vw - 48px));
+    max-height: 82vh;
+    border-bottom: 1px solid $border-base;
+    border-radius: $border-radius-xl;
+  }
+
+  .dark-mode .vc-sheet {
+    border-color: $border-base-dark;
+  }
+}
 
 .vc-avatar-wrap {
   position: relative;
