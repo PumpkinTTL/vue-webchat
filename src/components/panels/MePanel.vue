@@ -93,7 +93,7 @@ const emit = defineEmits<{
 
 .panel-head {
   flex-shrink: 0;
-  padding: 18px 16px 12px;
+  padding: $spacing-md $spacing-md 12px;
   background: $bg-color-elevated;
   border-bottom: 1px solid $border-light;
 }
@@ -124,7 +124,7 @@ const emit = defineEmits<{
 }
 
 .panel-body :deep(.user-card-wrapper) {
-  width: min(560px, 100%);
+  width: min($app-content-max, 100%);
   margin: 0 auto;
   border: 1px solid $border-base;
   border-radius: $border-radius-lg;
@@ -133,7 +133,7 @@ const emit = defineEmits<{
 }
 
 .me-card {
-  width: min(560px, 100%);
+  width: min($app-content-max, 100%);
   margin: $spacing-md auto 0;
   padding: 0 $spacing-md;
   border: 1px solid $border-base;
@@ -146,7 +146,7 @@ const emit = defineEmits<{
   align-items: center;
   justify-content: space-between;
   gap: $spacing-md;
-  min-height: 64px;
+  min-height: $list-row-height;
   padding: 10px 0;
   border-top: 1px solid $border-light;
 
@@ -175,8 +175,8 @@ const emit = defineEmits<{
 
 .me-switch {
   position: relative;
-  width: 44px;
-  height: 26px;
+  width: $app-switch-width;
+  height: $app-switch-height;
   flex-shrink: 0;
   border: none;
   border-radius: 999px;
@@ -234,11 +234,11 @@ const emit = defineEmits<{
   }
 }
 
-:global(.dark-mode) .me-panel {
+.dark-mode .me-panel {
   background: $bg-color-dark;
 }
 
-:global(.dark-mode) .panel-head {
+.dark-mode .panel-head {
   background: $bg-color-elevated-dark;
   border-color: $border-light-dark;
 
@@ -251,21 +251,21 @@ const emit = defineEmits<{
   }
 }
 
-:global(.dark-mode) .panel-body :deep(.user-card-wrapper) {
+.dark-mode .panel-body :deep(.user-card-wrapper) {
   border-color: $border-base-dark;
   background: $bg-color-elevated-dark;
 }
 
-:global(.dark-mode) .me-card {
+.dark-mode .me-card {
   border-color: $border-base-dark;
   background: $bg-color-elevated-dark;
 }
 
-:global(.dark-mode) .me-row {
+.dark-mode .me-row {
   border-color: $border-light-dark;
 }
 
-:global(.dark-mode) .me-row__text {
+.dark-mode .me-row__text {
   strong {
     color: $text-primary-dark;
   }
@@ -275,7 +275,7 @@ const emit = defineEmits<{
   }
 }
 
-:global(.dark-mode) .me-switch {
+.dark-mode .me-switch {
   background: $border-base-dark;
 
   span {

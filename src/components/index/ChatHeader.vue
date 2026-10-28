@@ -263,7 +263,7 @@ const isPrivateBadgeLit = computed(() => {
 }
 
 // 深色模式
-:global(.dark-mode) .title-badge {
+.dark-mode .title-badge {
   background: color-mix(in srgb, var(--intimacy-color, #ec4899) 15%, transparent);
   border-color: color-mix(in srgb, var(--intimacy-color, #ec4899) 35%, transparent);
 }
@@ -465,7 +465,7 @@ const isPrivateBadgeLit = computed(() => {
 }
 
 // 深色模式 - 连接状态徽章
-:global(.dark-mode) .badge-connection {
+.dark-mode .badge-connection {
   background: rgba($text-tertiary-dark, 0.15);
   color: $text-tertiary-dark;
   border-color: rgba($text-tertiary-dark, 0.3);
@@ -483,7 +483,7 @@ const isPrivateBadgeLit = computed(() => {
 }
 
 // 深色模式 - 在线徽章
-:global(.dark-mode) .badge-online {
+.dark-mode .badge-online {
   background: rgba($success-color, 0.15);
   border-color: rgba($success-color, 0.3);
   
@@ -1041,7 +1041,7 @@ const isPrivateBadgeLit = computed(() => {
 }
 
 // 深色模式 - 私密徽章未点亮
-:global(.dark-mode) .badge-private {
+.dark-mode .badge-private {
   background: rgba($text-tertiary-dark, 0.15);
   color: $text-tertiary-dark;
   border-color: rgba($text-tertiary-dark, 0.3);

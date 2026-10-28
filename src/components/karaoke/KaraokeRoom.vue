@@ -725,7 +725,7 @@ async function sendBarrage() {
   color: var(--k-text);
 }
 
-:global(.dark-mode) .k-room {
+.dark-mode .k-room {
   --k-page: #{$bg-color-dark};
   --k-card: #{$bg-color-elevated-dark};
   --k-border: #{$border-base-dark};

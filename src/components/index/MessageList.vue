@@ -478,7 +478,7 @@ defineExpose({ scrollToBottom, scrollToBottomWithHistory, scrollToMessage, obser
 }
 
 // 深色模式适配
-:global(.dark-mode) .message-list {
+.dark-mode .message-list {
   background-color: $bg-color-dark;
   background-image: url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%23FFFFFF' fill-opacity='0.02'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");
 
@@ -487,15 +487,15 @@ defineExpose({ scrollToBottom, scrollToBottomWithHistory, scrollToMessage, obser
   }
 }
 
-:global(.dark-mode) .loading-state {
+.dark-mode .loading-state {
   color: $text-tertiary-dark;
 }
 
-:global(.dark-mode) .loading-spinner svg {
+.dark-mode .loading-spinner svg {
   color: $primary-color;
 }
 
-:global(.dark-mode) .empty-state {
+.dark-mode .empty-state {
   .empty-text {
     color: $text-primary-dark;
   }
@@ -505,7 +505,7 @@ defineExpose({ scrollToBottom, scrollToBottomWithHistory, scrollToMessage, obser
   }
 }
 
-:global(.dark-mode) .load-more-btn {
+.dark-mode .load-more-btn {
   background: rgba($primary-color, 0.15);
   border-color: rgba($primary-color, 0.3);
 }

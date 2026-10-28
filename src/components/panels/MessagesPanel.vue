@@ -76,7 +76,7 @@ const emit = defineEmits<{
   align-items: center;
   justify-content: space-between;
   gap: $spacing-sm;
-  padding: 18px 16px 12px;
+  padding: $spacing-md $spacing-md 12px;
   border-bottom: 1px solid $border-light;
 }
 
@@ -107,8 +107,8 @@ const emit = defineEmits<{
 }
 
 .panel-action {
-  width: 36px;
-  height: 36px;
+  width: $control-height-md;
+  height: $control-height-md;
   display: grid;
   place-items: center;
   border: 1px solid transparent;
@@ -119,8 +119,8 @@ const emit = defineEmits<{
   transition: background-color $transition-fast, color $transition-fast, border-color $transition-fast;
 
   svg {
-    width: 18px;
-    height: 18px;
+    width: $icon-control;
+    height: $icon-control;
   }
 
   &:hover {
@@ -153,11 +153,11 @@ const emit = defineEmits<{
   overscroll-behavior: contain;
 }
 
-:global(.dark-mode) .messages-panel {
+.dark-mode .messages-panel {
   background: $bg-color-elevated-dark;
 }
 
-:global(.dark-mode) .panel-head {
+.dark-mode .panel-head {
   border-color: $border-light-dark;
 
   h1 {
@@ -169,7 +169,7 @@ const emit = defineEmits<{
   }
 }
 
-:global(.dark-mode) .panel-action {
+.dark-mode .panel-action {
   background: $bg-color-page-dark;
   color: $text-secondary-dark;
 

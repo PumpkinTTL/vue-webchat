@@ -387,7 +387,7 @@ const isEmpty = computed(() => !songLoading.value && songList.value.length === 0
 }
 
 /* 深色 */
-:global(.dark-mode) {
+.dark-mode {
   .song-picker__panel {
     background: $bg-color-elevated-dark;
     border-color: $border-base-dark;

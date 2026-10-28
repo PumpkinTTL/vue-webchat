@@ -330,16 +330,16 @@ onBeforeUnmount(() => {
 }
 
 // 深色模式
-:global(.dark-mode) .lp-pill {
+.dark-mode .lp-pill {
   background: $bg-color-elevated-dark;
   border-color: $border-base-dark;
   box-shadow: $box-shadow-lg-dark;
 }
-:global(.dark-mode) .lp-name { color: $text-primary-dark; }
-:global(.dark-mode) .lp-time { color: $text-tertiary-dark; }
-:global(.dark-mode) .lp-track { background: rgba(#8b5cf6, 0.25); }
-:global(.dark-mode) .lp-more { border-color: $border-light-dark; }
-:global(.dark-mode) .lp-status { color: $text-tertiary-dark; }
-:global(.dark-mode) .lp-btn--chev { color: $text-tertiary-dark; }
-:global(.dark-mode) .lp-btn:hover { background: rgba($primary-lighter, 0.14); }
+.dark-mode .lp-name { color: $text-primary-dark; }
+.dark-mode .lp-time { color: $text-tertiary-dark; }
+.dark-mode .lp-track { background: rgba(#8b5cf6, 0.25); }
+.dark-mode .lp-more { border-color: $border-light-dark; }
+.dark-mode .lp-status { color: $text-tertiary-dark; }
+.dark-mode .lp-btn--chev { color: $text-tertiary-dark; }
+.dark-mode .lp-btn:hover { background: rgba($primary-lighter, 0.14); }
 </style>

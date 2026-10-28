@@ -380,7 +380,7 @@ function expand() {
   --vc-text-3: #{$text-tertiary};
 }
 
-:global(.dark-mode) {
+.dark-mode {
   .vc-full,
   .vc-mini {
     --vc-bg: #{$bg-color-dark};
@@ -537,7 +537,7 @@ function expand() {
   input[type='range'] { flex: 1; min-width: 0; }
   output { min-width: $spacing-xl + $spacing-xs; text-align: right; font-variant-numeric: tabular-nums; }
 }
-:global(.dark-mode) .vc-settings { background: $bg-color-elevated-dark; color: $text-primary-dark; border-color: $border-base-dark; }
+.dark-mode .vc-settings { background: $bg-color-elevated-dark; color: $text-primary-dark; border-color: $border-base-dark; }
 
 .vc-avatar-wrap {
   position: relative;

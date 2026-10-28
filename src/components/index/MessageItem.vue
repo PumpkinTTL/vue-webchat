@@ -1872,7 +1872,7 @@ html.dark-mode {
 }
 
 // 深色模式下的高亮背景
-:global(.dark-mode) .highlight-message::before {
+.dark-mode .highlight-message::before {
   background: rgba($primary-lighter, 0.2);
 }
 
@@ -1927,7 +1927,7 @@ html.dark-mode {
 }
 
 // 深色模式
-:global(.dark-mode) {
+.dark-mode {
   .system-badge {
     background: rgba($text-tertiary-dark, 0.15);
     color: $text-tertiary-dark;

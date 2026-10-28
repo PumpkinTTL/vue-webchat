@@ -76,7 +76,7 @@ onMounted(() => {
   align-items: center;
   
   // Use global class for dark mode styles
-  :global(.dark-mode) & {
+  .dark-mode & {
     background-color: $bg-color-dark;
   }
 }
@@ -104,7 +104,7 @@ onMounted(() => {
     color: $text-tertiary;
     font-size: 14px;
     
-    :global(.dark-mode) & {
+    .dark-mode & {
       color: $text-tertiary-dark;
     }
   }
@@ -123,7 +123,7 @@ onMounted(() => {
   margin-bottom: 40px;
   transition: all 0.3s ease;
   
-  :global(.dark-mode) & {
+  .dark-mode & {
     background: $bg-color-elevated-dark;
     border-color: $border-base-dark;
     box-shadow: 0 20px 40px rgba(0,0,0,0.4);
@@ -141,7 +141,7 @@ onMounted(() => {
     margin: 0;
     color: $text-primary;
     
-    :global(.dark-mode) & {
+    .dark-mode & {
       color: $text-primary-dark;
     }
   }
@@ -155,7 +155,7 @@ onMounted(() => {
   font-size: 12px;
   font-weight: 600;
   
-  :global(.dark-mode) & {
+  .dark-mode & {
     background: rgba($primary-color, 0.2);
     color: $primary-lighter;
   }

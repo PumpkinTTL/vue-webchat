@@ -53,7 +53,7 @@ const emit = defineEmits<{
 
 .app-tabbar__item {
   position: relative;
-  min-height: 58px;
+  min-height: $app-tabbar-height;
   padding: 6px 0;
   display: flex;
   flex-direction: column;
@@ -80,8 +80,8 @@ const emit = defineEmits<{
   }
 
   svg {
-    width: 22px;
-    height: 22px;
+    width: $icon-nav;
+    height: $icon-nav;
   }
 
   &.is-active {
@@ -99,7 +99,7 @@ const emit = defineEmits<{
 }
 
 .app-tabbar__label {
-  font-size: 11px;
+  font-size: $font-size-xs;
   font-weight: 500;
   line-height: 1;
 }
@@ -114,22 +114,26 @@ const emit = defineEmits<{
   border-radius: 999px;
   background: $danger-color;
   color: #fff;
-  font-size: 10px;
+  font-size: $font-size-2xs;
   line-height: 16px;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
-:global(.dark-mode) .app-tabbar {
+.dark-mode .app-tabbar {
   border-color: $border-base-dark;
   background: $bg-color-elevated-dark;
 }
 
-:global(.dark-mode) .app-tabbar__item {
+.dark-mode .app-tabbar__item {
   color: $text-tertiary-dark;
 
   &.is-active {
     color: $primary-light;
+
+    &::before {
+      background: $primary-light;
+    }
   }
 }
 </style>

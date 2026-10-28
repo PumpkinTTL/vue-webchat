@@ -115,7 +115,7 @@ const avatarOf = (member: Member) => {
 
 .panel-head {
   flex-shrink: 0;
-  padding: 18px 16px 12px;
+  padding: $spacing-md $spacing-md 12px;
   border-bottom: 1px solid $border-light;
 }
 
@@ -153,7 +153,7 @@ const avatarOf = (member: Member) => {
   display: flex;
   flex-direction: column;
   gap: $spacing-sm;
-  max-width: 720px;
+  max-width: $app-content-max;
   margin: 0 auto;
 }
 
@@ -161,7 +161,8 @@ const avatarOf = (member: Member) => {
   display: flex;
   align-items: center;
   gap: $spacing-md;
-  padding: 12px 14px;
+  min-height: $list-row-height;
+  padding: 0 $spacing-md;
   border: 1px solid $border-base;
   border-radius: $border-radius-lg;
   background: $bg-color-elevated;
@@ -175,8 +176,8 @@ const avatarOf = (member: Member) => {
 
 .member-avatar {
   position: relative;
-  width: 42px;
-  height: 42px;
+  width: $avatar-size-md;
+  height: $avatar-size-md;
   flex-shrink: 0;
   display: grid;
   place-items: center;
@@ -231,7 +232,7 @@ const avatarOf = (member: Member) => {
 
 .member-call {
   flex-shrink: 0;
-  height: 34px;
+  height: $control-height-md;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -246,8 +247,8 @@ const avatarOf = (member: Member) => {
   transition: background-color $transition-fast, border-color $transition-fast;
 
   svg {
-    width: 15px;
-    height: 15px;
+    width: $icon-inline;
+    height: $icon-inline;
   }
 
   &:hover:not(:disabled) {
@@ -271,8 +272,8 @@ const avatarOf = (member: Member) => {
   padding: $spacing-xl $spacing-lg;
 
   &__icon {
-    width: 52px;
-    height: 52px;
+    width: $avatar-size-lg;
+    height: $avatar-size-lg;
     display: grid;
     place-items: center;
     border-radius: 50%;
@@ -280,8 +281,8 @@ const avatarOf = (member: Member) => {
     color: $text-tertiary;
 
     svg {
-      width: 24px;
-      height: 24px;
+      width: $icon-empty;
+      height: $icon-empty;
     }
   }
 
@@ -301,11 +302,11 @@ const avatarOf = (member: Member) => {
   }
 }
 
-:global(.dark-mode) .members-panel {
+.dark-mode .members-panel {
   background: $bg-color-elevated-dark;
 }
 
-:global(.dark-mode) .panel-head {
+.dark-mode .panel-head {
   border-color: $border-light-dark;
 
   h1 {
@@ -317,21 +318,21 @@ const avatarOf = (member: Member) => {
   }
 }
 
-:global(.dark-mode) .member-row {
+.dark-mode .member-row {
   border-color: $border-base-dark;
   background: $bg-color-elevated-dark;
 }
 
-:global(.dark-mode) .member-avatar {
+.dark-mode .member-avatar {
   background: $bg-color-page-dark;
   color: $text-secondary-dark;
 }
 
-:global(.dark-mode) .member-online {
+.dark-mode .member-online {
   border-color: $bg-color-elevated-dark;
 }
 
-:global(.dark-mode) .member-info {
+.dark-mode .member-info {
   strong {
     color: $text-primary-dark;
   }
@@ -341,7 +342,7 @@ const avatarOf = (member: Member) => {
   }
 }
 
-:global(.dark-mode) .panel-empty {
+.dark-mode .panel-empty {
   &__icon {
     background: $bg-color-page-dark;
     color: $text-tertiary-dark;

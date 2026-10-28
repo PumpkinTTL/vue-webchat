@@ -690,7 +690,7 @@ function close() {
 }
 
 /* 深色 */
-:global(.dark-mode) {
+.dark-mode {
   .up-modal__panel {
     background: $bg-color-elevated-dark;
     border-color: $border-base-dark;

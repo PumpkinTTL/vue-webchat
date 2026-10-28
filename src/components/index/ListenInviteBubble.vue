@@ -115,9 +115,9 @@ const cancel = () => listenStore.cancelPending()
 .listen-pop-enter-from,
 .listen-pop-leave-to { opacity: 0; transform: translateY(8px); }
 
-:global(.dark-mode) .listen-bubble {
+.dark-mode .listen-bubble {
   background: $bg-color-elevated-dark;
   border-color: $border-base-dark;
 }
-:global(.dark-mode) .lb-title { color: $text-primary-dark; }
+.dark-mode .lb-title { color: $text-primary-dark; }
 </style>

@@ -286,10 +286,21 @@ const messageListRef = ref<InstanceType<typeof MessageList>>()
 const inputBarRef = ref<InstanceType<typeof InputBar>>()
 
 // App 壳：移动端底部 Tab / PC 左侧 Rail 共用同一份状态
-const activeTab = ref<AppTabKey>('messages')
+const APP_TAB_STORAGE_KEY = 'appActiveTab'
+const APP_CHAT_OPEN_KEY = 'appMobileChatOpen'
+const readSavedTab = (): AppTabKey => {
+  const saved = localStorage.getItem(APP_TAB_STORAGE_KEY)
+  return saved === 'members' || saved === 'me' ? saved : 'messages'
+}
+const activeTab = ref<AppTabKey>(readSavedTab())
 const mobileChatOpen = ref(false)
 const isMobile = ref(typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches)
 const mobileMediaQuery = typeof window !== 'undefined' ? window.matchMedia('(max-width: 768px)') : null
+
+const persistShellState = () => {
+  localStorage.setItem(APP_TAB_STORAGE_KEY, activeTab.value)
+  localStorage.setItem(APP_CHAT_OPEN_KEY, mobileChatOpen.value ? '1' : '0')
+}
 
 const autoRefresh = ref(false)
 let autoRefreshTimer: ReturnType<typeof setInterval> | null = null
@@ -297,15 +308,18 @@ let autoRefreshTimer: ReturnType<typeof setInterval> | null = null
 const switchTab = (tab: AppTabKey) => {
   activeTab.value = tab
   if (isMobile.value) mobileChatOpen.value = false
+  persistShellState()
 }
 
 const closeMobileChat = () => {
   mobileChatOpen.value = false
+  persistShellState()
 }
 
 const syncMobileLayout = (event: MediaQueryListEvent) => {
   isMobile.value = event.matches
   if (!event.matches) mobileChatOpen.value = false
+  persistShellState()
 }
 
 const stopAutoRefresh = () => {
@@ -619,8 +633,8 @@ onMounted(async () => {
     }
   })
 
-  // 加载房间列表
-  await loadUserRooms()
+  // 加载房间列表并恢复上次所在界面
+  await loadUserRooms(true)
 })
 
 onUnmounted(() => {
@@ -773,7 +787,7 @@ watch(() => chatStore.messages.length, (newLength, oldLength) => {
 // ==================== 房间列表 ====================
 
 // 加载用户房间列表
-const loadUserRooms = async () => {
+const loadUserRooms = async (restoreView = false) => {
   try {
     const result = await getUserRooms()
     if (result.code === 0) {
@@ -782,15 +796,22 @@ const loadUserRooms = async () => {
         (r: any) => KARAOKE_ENABLED || r.room_type !== 'karaoke'
       )
 
-      // 恢复上次选中的房间
-      const savedRoomId = localStorage.getItem('currentRoomId')
-      if (savedRoomId && roomList.value.length > 0) {
-        const savedRoom = roomList.value.find(r => r.id == savedRoomId)
-        if (savedRoom) {
-          await handleSelectRoom(savedRoom)
+      // 仅首次加载恢复界面：Tab、是否在聊天页、上次房间；不在刷新时强行进房间
+      if (restoreView) {
+        const savedRoomId = localStorage.getItem('currentRoomId')
+        const savedTab = readSavedTab()
+        const savedChatOpen = localStorage.getItem(APP_CHAT_OPEN_KEY) === '1'
+        activeTab.value = savedTab
+
+        if (savedRoomId && roomList.value.length > 0) {
+          const savedRoom = roomList.value.find((r: any) => r.id == savedRoomId)
+          if (savedRoom) {
+            // 恢复房间上下文，但只有「离开时正停在聊天页」才重新打开聊天
+            const openChat = isMobile.value && savedTab === 'messages' && savedChatOpen
+            await handleSelectRoom(savedRoom, { restoreTab: savedTab, openChat })
+          }
         }
-      } else if (roomList.value.length > 0 && !currentRoom.value) {
-        await handleSelectRoom(roomList.value[0])
+        persistShellState()
       }
     }
   } catch (error) {
@@ -1284,7 +1305,10 @@ const toggleTheme = () => {
   toggleDarkMode()
 }
 
-const handleSelectRoom = async (room: any) => {
+const handleSelectRoom = async (
+  room: any,
+  options: { restoreTab?: AppTabKey; openChat?: boolean } = {}
+) => {
   if (!room || !room.id) {
     console.error('房间信息无效:', room)
     return
@@ -1329,8 +1353,9 @@ const handleSelectRoom = async (room: any) => {
   }
 
   localStorage.setItem('currentRoomId', String(roomId))
-  activeTab.value = 'messages'
-  if (isMobile.value) mobileChatOpen.value = true
+  activeTab.value = options.restoreTab ?? 'messages'
+  if (isMobile.value) mobileChatOpen.value = options.openChat ?? true
+  persistShellState()
 
   // 加载房间消息
   await loadRoomMessages(roomId)
@@ -1430,6 +1455,8 @@ const handleLeaveRoomAction = async (room: any) => {
       if (currentRoom.value?.id === room.id) {
         currentRoom.value = null
         mobileChatOpen.value = false
+        localStorage.removeItem('currentRoomId')
+        persistShellState()
         chatStore.clearMessages()
       }
     } else {
@@ -2932,6 +2959,14 @@ html.dark-mode .chat-app {
     border-color: $border-base-dark;
   }
 
+  .chat-back-btn {
+    color: $text-secondary-dark;
+
+    &:active {
+      background: rgba($primary-light, 0.15);
+    }
+  }
+
   .input-area {
     background: $bg-color-elevated-dark;
     border-color: $border-base-dark;
@@ -3076,7 +3111,7 @@ html.dark-mode .chat-app {
 
 // 消息列表列（PC 固定宽度，移动端整页）
 .app-side {
-  width: 320px;
+  width: $app-side-width;
   flex-shrink: 0;
   min-height: 0;
   overflow: hidden;
@@ -3107,7 +3142,7 @@ html.dark-mode .chat-app {
 // 聊天头部 - 固定高度
 .chat-header {
   position: relative; // 为 IntimacyPanel 提供定位上下文
-  flex: 0 0 56px;
+  flex: 0 0 $app-header-height;
   display: flex;
   align-items: center;
   padding: 0 12px;
@@ -3117,8 +3152,8 @@ html.dark-mode .chat-app {
 }
 
 .chat-back-btn {
-  width: 40px;
-  height: 40px;
+  width: $control-height-lg;
+  height: $control-height-lg;
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -3133,8 +3168,8 @@ html.dark-mode .chat-app {
   }
 
   svg {
-    width: 22px;
-    height: 22px;
+    width: $icon-nav;
+    height: $icon-nav;
   }
 }
 
@@ -3231,7 +3266,7 @@ html.dark-mode .chat-app {
 // 平板：收窄列表列
 @media (max-width: 1023px) {
   .app-side {
-    width: 280px;
+    width: $app-side-width-compact;
   }
 }
 

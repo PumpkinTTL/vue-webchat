@@ -172,7 +172,7 @@ onUnmounted(() => {
 }
 
 /* 深色 */
-:global(.dark-mode) {
+.dark-mode {
   .karaoke-lyrics__line {
     color: $text-tertiary-dark;
   }

@@ -58,7 +58,7 @@ const emit = defineEmits<{
 @import '@/styles/variables.scss';
 
 .app-rail {
-  width: 76px;
+  width: $app-rail-width;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -80,15 +80,15 @@ const emit = defineEmits<{
   color: #fff;
 
   svg {
-    width: 21px;
-    height: 21px;
+    width: $icon-nav;
+    height: $icon-nav;
   }
 }
 
 .app-rail__item {
   position: relative;
-  width: 56px;
-  min-height: 54px;
+  width: $app-rail-item-size;
+  min-height: $app-rail-item-size;
   padding: 6px 0;
   display: flex;
   flex-direction: column;
@@ -99,15 +99,15 @@ const emit = defineEmits<{
   border-radius: $border-radius-base;
   background: transparent;
   color: $text-tertiary;
-  font-size: 11px;
+  font-size: $font-size-xs;
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
   transition: color $transition-fast, background-color $transition-fast;
 
   svg {
-    width: 21px;
-    height: 21px;
+    width: $icon-nav;
+    height: $icon-nav;
   }
 
   &::before {
@@ -148,7 +148,7 @@ const emit = defineEmits<{
   border-radius: 999px;
   background: $danger-color;
   color: #fff;
-  font-size: 10px;
+  font-size: $font-size-2xs;
   line-height: 16px;
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -180,31 +180,35 @@ const emit = defineEmits<{
 
 @media (max-width: 1023px) {
   .app-rail {
-    width: 64px;
+    width: $app-rail-width-compact;
     padding-left: 6px;
     padding-right: 6px;
   }
 
   .app-rail__item {
-    width: 50px;
+    width: $app-rail-item-size-compact;
   }
 }
 
-:global(.dark-mode) .app-rail {
+.dark-mode .app-rail {
   border-color: $border-base-dark;
   background: $bg-color-elevated-dark;
 }
 
-:global(.dark-mode) .app-rail__item {
+.dark-mode .app-rail__item {
   color: $text-tertiary-dark;
 
   &.is-active {
     background: rgba($primary-light, 0.12);
     color: $primary-light;
+
+    &::before {
+      background: $primary-light;
+    }
   }
 }
 
-:global(.dark-mode) .app-rail__status {
+.dark-mode .app-rail__status {
   background: $bg-color-page-dark;
 }
 </style>

@@ -166,7 +166,7 @@ function formatDuration(ms: number): string {
   overflow: hidden;
 }
 
-:global(.dark-mode) .online-modal__panel {
+.dark-mode .online-modal__panel {
   background: $bg-color-elevated-dark;
   border-color: $border-base-dark;
   box-shadow: $box-shadow-lg-dark;
@@ -195,7 +195,7 @@ function formatDuration(ms: number): string {
   }
 }
 
-:global(.dark-mode) .online-header {
+.dark-mode .online-header {
   border-bottom-color: $border-base-dark;
 
   h3 { color: $text-primary-dark; }
@@ -254,7 +254,7 @@ function formatDuration(ms: number): string {
   }
 }
 
-:global(.dark-mode) .online-search input {
+.dark-mode .online-search input {
   background: $bg-color-dark;
   border-color: $border-base-dark;
   color: $text-primary-dark;
@@ -291,7 +291,7 @@ function formatDuration(ms: number): string {
   &:last-child { border-bottom: none; }
 }
 
-:global(.dark-mode) .online-item {
+.dark-mode .online-item {
   border-bottom-color: $border-base-dark;
 }
 
@@ -314,7 +314,7 @@ function formatDuration(ms: number): string {
   color: $text-tertiary;
 }
 
-:global(.dark-mode) {
+.dark-mode {
   .online-item__title { color: $text-primary-dark; }
   .online-item__meta { color: $text-tertiary-dark; }
 }

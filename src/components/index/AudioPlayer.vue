@@ -514,22 +514,22 @@ $audio-accent-2: #8b5cf6;
 }
 
 // ==================== 深色模式 ====================
-:global(.dark-mode) .audio-bubble {
+.dark-mode .audio-bubble {
   background: $bg-color-elevated-dark;
   border-color: $border-base-dark;
 
   &:hover { border-color: rgba($audio-accent, 0.45); }
 }
 
-:global(.dark-mode) .ab-name {
+.dark-mode .ab-name {
   color: $text-primary-dark;
 }
 
-:global(.dark-mode) .ab-time {
+.dark-mode .ab-time {
   color: $text-tertiary-dark;
 }
 
-:global(.dark-mode) .ab-track {
+.dark-mode .ab-track {
   background: rgba($audio-accent, 0.22);
 }
 
@@ -556,7 +556,7 @@ $audio-accent-2: #8b5cf6;
   .ab-thumb { border-color: $primary-color; }
   .ab-error { flex-basis: 100%; }
 }
-:global(.dark-mode) .audio-bubble.is-voice {
+.dark-mode .audio-bubble.is-voice {
   background: rgba($primary-color, 0.18);
   border-color: transparent;
   .ab-time { color: $text-secondary-dark; }

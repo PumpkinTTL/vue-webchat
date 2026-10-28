@@ -128,7 +128,7 @@ onMounted(() => {
     0 0 0 1px rgba(0, 0, 0, 0.02);
   
   // Dark Mode Override
-  :global(.dark-mode) & {
+  .dark-mode & {
     background: #1e293b; // Slate-800
     box-shadow: 
       0 10px 25px -5px rgba(0, 0, 0, 0.5),
@@ -213,7 +213,7 @@ onMounted(() => {
   &:hover:not(.is-active) {
     color: $primary-color;
     
-    :global(.dark-mode) & {
+    .dark-mode & {
       color: $text-primary-dark;
     }
 
@@ -223,7 +223,7 @@ onMounted(() => {
   }
   
   // Dark Mode Text
-  :global(.dark-mode) & {
+  .dark-mode & {
     color: $text-tertiary-dark;
     
     &.is-active {
@@ -253,7 +253,7 @@ onMounted(() => {
   z-index: 10;
   line-height: 1;
   
-  :global(.dark-mode) & {
+  .dark-mode & {
     border-color: #1e293b; // Match dark background
   }
 }

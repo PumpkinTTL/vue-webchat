@@ -1700,7 +1700,7 @@ watch(
 }
 
 // ==================== 深色模式 ====================
-:global(.dark-mode) {
+.dark-mode {
   .chp-header__icon {
     background: rgba($primary-lighter, 0.14);
     color: $primary-lighter;

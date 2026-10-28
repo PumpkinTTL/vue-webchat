@@ -1095,8 +1095,8 @@ defineExpose({
 }
 
 .tool-btn {
-  width: 36px;
-  height: 36px;
+  width: $control-height-md;
+  height: $control-height-md;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1107,8 +1107,8 @@ defineExpose({
   cursor: pointer;
 
   svg {
-    width: 20px;
-    height: 20px;
+    width: $icon-control;
+    height: $icon-control;
   }
 
   &:hover:not(:disabled) {
@@ -1173,7 +1173,7 @@ defineExpose({
 
 .text-input {
   width: 100%;
-  height: 40px;
+  height: $control-height-lg;
   padding: 0 48px 0 $spacing-md;
   background: $bg-color;
   color: $text-primary;
@@ -1230,8 +1230,8 @@ defineExpose({
   cursor: pointer;
 
   svg {
-    width: 20px;
-    height: 20px;
+    width: $icon-control;
+    height: $icon-control;
   }
 
   &:hover:not(:disabled) {
@@ -1260,8 +1260,8 @@ defineExpose({
 
 // ==================== 发送按钮 ====================
 .send-btn {
-  width: 40px;
-  height: 40px;
+  width: $control-height-lg;
+  height: $control-height-lg;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1272,8 +1272,8 @@ defineExpose({
   cursor: pointer;
 
   svg {
-    width: 20px;
-    height: 20px;
+    width: $icon-control;
+    height: $icon-control;
   }
 
   &:hover:not(:disabled) {
@@ -1546,39 +1546,39 @@ defineExpose({
   }
 
   .tool-btn {
-    width: 36px;
-    height: 36px;
+    width: $control-height-md;
+    height: $control-height-md;
 
     svg {
-      width: 20px;
-      height: 20px;
+      width: $icon-control;
+      height: $icon-control;
     }
   }
 
   .text-input {
-    height: 40px;
+    height: $control-height-lg;
     padding: 0 46px 0 12px;
     font-size: $font-size-sm;
   }
 
   .emoji-btn {
-    width: 30px;
-    height: 30px;
+    width: $control-height-sm;
+    height: $control-height-sm;
     right: 8px;
 
     svg {
-      width: 18px;
-      height: 18px;
+      width: $icon-control;
+      height: $icon-control;
     }
   }
 
   .send-btn {
-    width: 40px;
-    height: 40px;
+    width: $control-height-lg;
+    height: $control-height-lg;
 
     svg {
-      width: 20px;
-      height: 20px;
+      width: $icon-control;
+      height: $icon-control;
     }
   }
 
@@ -1636,7 +1636,7 @@ defineExpose({
 // ==================== 录音实时反馈 ====================
 .voice-input {
   width: 100%;
-  min-height: $spacing-2xl;
+  min-height: $control-height-xl;
   border: 1px solid $border-base;
   border-radius: $border-radius-base;
   background: $bg-color-page;
@@ -1668,14 +1668,14 @@ defineExpose({
   pointer-events: none;
   &.is-armed { color: $danger-color; border-color: $danger-color; }
 }
-:global(.dark-mode) .voice-input {
+.dark-mode .voice-input {
   background: $bg-color-page-dark;
   border-color: $border-base-dark;
   color: $text-primary-dark;
   &.is-recording { background: rgba($primary-color, 0.2); color: $primary-light; }
   &.is-cancelling { background: rgba($danger-color, 0.2); color: $danger-color; }
 }
-:global(.dark-mode) .record-cancel {
+.dark-mode .record-cancel {
   background: $bg-color-elevated-dark;
   border-color: $border-base-dark;
   color: $text-secondary-dark;
@@ -1746,7 +1746,7 @@ defineExpose({
   }
 }
 
-:global(.dark-mode) {
+.dark-mode {
   .recording-bar {
     border-color: rgba($danger-color, 0.35);
     background: rgba($danger-color, 0.12);

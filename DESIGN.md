@@ -87,6 +87,23 @@ z-index 一律引用变量，不写字面量：
 
 ## 7. 组件形态
 
+### 尺寸 token（新增）
+| 变量 | 值 | 用途 |
+|---|---|---|
+| `$control-height-sm / md / lg` | `32 / 36 / 40px` | 小、中、大控件 |
+| `$control-height-touch / xl` | `44 / 48px` | 触控目标、按住说话 |
+| `$icon-inline / control / nav / empty` | `16 / 20 / 22 / 24px` | 行内、控件、导航、空态图标 |
+| `$avatar-size-md / lg` | `40 / 48px` | 列表头像、空态图标底 |
+| `$app-tabbar-height` | `58px` | 移动端底部 Tab |
+| `$app-rail-width / -compact` | `76 / 64px` | PC 左侧 Rail |
+| `$app-side-width / -compact` | `320 / 280px` | 消息列表列 |
+| `$app-content-max` | `640px` | 成员 / 我的内容宽度 |
+| `$list-row-height` | `64px` | 列表行 / 设置行 |
+| `$app-switch-width / height` | `44 / 26px` | 开关 |
+| `$font-size-2xs` | `10px` | 仅计数徽标 |
+
+组件内禁止再写这些字面量；没有合适档位时先补 token，再使用。
+
 ### 按钮
 - 圆形图标按钮：`54px` 直径（窄屏 `48px`），内部 SVG 图标 `24px`
 - 主操作：`$primary-color` 填充，白字
@@ -120,6 +137,8 @@ z-index 一律引用变量，不写字面量：
 
 **不允许**在深色模式下仍使用浅色硬编码值。
 
+> 组件 scoped 样式统一写 `.dark-mode .foo`，**不要**写 `:global(.dark-mode) .foo`——当前构建会丢掉 `.foo`，只剩裸 `.dark-mode`，导致深色样式泄漏且不生效。
+
 ## 10. 硬规则（会被 review 打回）
 
 1. 颜色、间距、圆角、字号、阴影、z-index **一律引用变量**，禁止字面量
@@ -148,3 +167,5 @@ z-index 一律引用变量，不写字面量：
 
 - 2026-10-28 初版：从现有 `variables.scss` 与已落地组件（通话弹窗、消息气泡、房间列表）反推建立规范。确立 Swiss Modernism 2.0 + Trust Blue 基调，明确 4px 网格、变量强制、深色双模式、禁止 `transition: all`。
 - 2026-10-28 App Shell：新增 Rail / 底部 Tab 的双端导航规则；消息、成员、我的三页结构；原 Sidebar 退役，不再使用假联系人数据。
+- 2026-10-28 尺寸 token：补齐控件 / 图标 / 头像 / App 壳 / 列表行 / 开关档位，并统一新导航与聊天控件的尺寸；修复深色模式下返回按钮、Tab/Rail 激活指示等遗漏。
+- 2026-10-28 深色修复：全量替换 72 处 `:global(.dark-mode)` 选择器为 `.dark-mode .foo`，修复构建后目标类丢失导致的深色样式失效/泄漏；刷新恢复 Tab 与聊天页状态，不再强行进房间。
