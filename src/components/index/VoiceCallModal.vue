@@ -60,6 +60,13 @@ const statusText = computed(() => {
 })
 
 const avatarText = computed(() => (call.peerNickname || '?').slice(0, 1))
+
+// 电平条固定高度比例，避免每帧重新计算布局
+const BAR_PATTERN = [0.55, 0.9, 1, 0.72, 0.95, 0.6]
+const barScale = (index: number, level: number) => {
+  const shaped = Math.max(0, Math.min(1, level)) * (BAR_PATTERN[index - 1] ?? 0.7)
+  return Math.min(1, 0.16 + shaped * 0.9)
+}
 const avatarFailed = ref(false)
 const avatarUrl = computed(() => {
   const avatar = call.peerAvatar
@@ -143,21 +150,27 @@ function expand() {
 
           <div v-if="call.errorMessage" class="vc-error">{{ call.errorMessage }}</div>
 
-          <div v-if="call.state === 'active'" class="vc-meters">
-            <div class="vc-meter">
-              <span class="vc-meter__label">{{ call.muted ? '已闭麦' : '我' }}</span>
-              <div class="vc-meter__track">
-                <span
-                  class="vc-meter__fill"
-                  :style="{ transform: `scaleX(${call.muted ? 0 : call.localLevel})` }"
+          <div v-if="call.state === 'active'" class="vc-voice" aria-label="通话音量">
+            <div class="vc-voice__unit">
+              <span class="vc-voice__label">{{ call.muted ? '已闭麦' : '我' }}</span>
+              <span class="vc-voice__wave" :class="{ 'is-muted': call.muted }" aria-hidden="true">
+                <i
+                  v-for="i in 6"
+                  :key="i"
+                  :style="{ transform: `scaleY(${barScale(i, call.muted ? 0 : call.localLevel)})` }"
                 />
-              </div>
+              </span>
             </div>
-            <div v-if="call.remoteLevelVisible" class="vc-meter">
-              <span class="vc-meter__label">对方</span>
-              <div class="vc-meter__track">
-                <span class="vc-meter__fill vc-meter__fill--remote" :style="{ transform: `scaleX(${call.remoteLevel})` }" />
-              </div>
+            <span class="vc-voice__divider" aria-hidden="true" />
+            <div class="vc-voice__unit" :class="{ 'is-idle': !call.remoteLevelVisible }">
+              <span class="vc-voice__label">对方</span>
+              <span class="vc-voice__wave" aria-hidden="true">
+                <i
+                  v-for="i in 6"
+                  :key="i"
+                  :style="{ transform: `scaleY(${barScale(i, call.remoteLevelVisible ? call.remoteLevel : 0)})` }"
+                />
+              </span>
             </div>
           </div>
 
@@ -486,48 +499,65 @@ function expand() {
   line-height: 1.5;
 }
 
-.vc-meters {
-  width: min(280px, 82%);
+.vc-voice {
+  width: min(260px, 82%);
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  gap: $spacing-md;
   margin-top: $spacing-sm;
+  padding: 7px $spacing-md;
+  border: 1px solid var(--vc-border);
+  border-radius: $border-radius-round;
+  background: var(--vc-card);
 }
 
-.vc-meter {
+.vc-voice__unit {
   display: flex;
   align-items: center;
   gap: $spacing-sm;
 }
 
-.vc-meter__label {
+.vc-voice__label {
   width: 40px;
   flex-shrink: 0;
   font-size: $font-size-xs;
   color: var(--vc-text-3);
   text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
-.vc-meter__track {
-  flex: 1;
-  height: 4px;
-  border-radius: $border-radius-round;
-  background: var(--vc-border-light);
-  overflow: hidden;
+.vc-voice__wave {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 16px;
+
+  i {
+    width: 3px;
+    height: 100%;
+    border-radius: 2px;
+    background: $primary-color;
+    opacity: 0.9;
+    transform: scaleY(0.16);
+    transform-origin: center;
+    transition: transform 90ms linear, opacity $transition-fast;
+  }
 }
 
-.vc-meter__fill {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: $primary-color;
-  transform: scaleX(0);
-  transform-origin: left center;
-  transition: transform 80ms linear;
+.vc-voice__unit.is-idle .vc-voice__wave i {
+  opacity: 0.3;
 }
 
-.vc-meter__fill--remote {
-  background: $primary-light;
+.vc-voice__wave.is-muted i {
+  opacity: 0.35;
+}
+
+.vc-voice__divider {
+  width: 1px;
+  height: 14px;
+  flex-shrink: 0;
+  background: var(--vc-border);
 }
 
 .vc-play-hint {
@@ -547,7 +577,7 @@ function expand() {
 }
 
 .vc-gain {
-  width: min(320px, 100%);
+  width: min(260px, 82%);
   display: flex;
   align-items: center;
   gap: $spacing-sm;
