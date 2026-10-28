@@ -1,71 +1,109 @@
 <template>
-  <div class="chat-app">
-    <!-- 侧边栏 -->
-    <aside class="chat-sidebar" :class="{ 'sidebar-open': sidebarOpen }">
-      <Sidebar :rooms="roomList" :contacts="contactList" :active-room-id="currentRoom?.id"
-        @create-room="handleCreateRoom" @join-room="handleJoinRoom" @select-contact="handleSelectContact"
-        @select-room="handleSelectRoom" @add-contact="handleAddContact" @toggle-theme="toggleTheme"
-        @refresh="handleRefresh" @leave-room="handleLeaveRoomAction" />
-    </aside>
+  <div class="chat-app" :class="{ 'chat-app--chat': isMobile && mobileChatOpen }">
+    <AppRail
+      v-if="!isMobile"
+      :active="activeTab"
+      :unread="unreadRoomCount"
+      :ws-connected="wsConnected"
+      @change="switchTab"
+    />
 
-    <!-- 移动端遮罩 -->
-    <div v-if="sidebarOpen" class="mobile-overlay" @click="closeSidebar"></div>
+    <div class="app-workspace">
+      <MessagesPanel
+        v-show="activeTab === 'messages' && !(isMobile && mobileChatOpen)"
+        class="app-side"
+        :rooms="roomList"
+        :active-room-id="currentRoom?.id"
+        @select-room="handleSelectRoom"
+        @leave-room="handleLeaveRoomAction"
+        @create-room="handleCreateRoom"
+        @join-room="handleJoinRoom"
+        @refresh="handleRefresh"
+      />
 
-    <!-- 主聊天区域 -->
-    <main class="chat-main">
-      <!-- 聊天头部 -->
-      <header class="chat-header">
-        <button class="menu-btn" @click="toggleSidebar">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
-            <path d="M3 12h18M3 6h18M3 18h18" stroke-width="2" stroke-linecap="round" />
-          </svg>
-        </button>
-        <ChatHeader :room-name="currentRoom?.name" :total-users="currentRoom?.totalUsers || 0"
-          :online-users="currentRoom?.onlineUsers || 0" :ws-connected="wsConnected"
-          :is-private-room="currentRoom?.isPrivate || false" :typing-users="typingUsers"
-          :is-locked="currentRoom?.lock === 1" :intimacy-info="intimacyStore.currentIntimacy"
-          :show-floating-hearts="showFloatingHearts" :hearts-animation-key="heartsAnimationKey"
-          @toggle-intimacy-panel="handleToggleIntimacyPanel" />
-        
-        <!-- 亲密度面板 -->
-        <IntimacyPanel :visible="showIntimacyPanel" :intimacy-info="intimacyStore.currentIntimacy"
-          :levels="intimacyStore.levels" :interaction="intimacyStore.interaction" :current-user="userStore.userInfo"
-          :partner="intimacyPartner" @close="handleCloseIntimacyPanel"
-          @toggle-exp-toast="handleToggleExpToast" @toggle-bond-effect="handleToggleBondEffect" />
-      </header>
+      <MembersPanel
+        v-if="activeTab === 'members'"
+        class="app-page-panel"
+        :members="memberList"
+        :room-name="currentRoom?.name || ''"
+        :has-room="!!currentRoom?.id"
+        :can-call="wsStore.isAuthed"
+        @call="handleMemberCall"
+      />
 
-      <!-- 消息区域 -->
-      <section class="messages-area">
-        <MessageList ref="messageListRef" :messages="messages" :loading="messagesLoading" :has-more="hasMoreMessages"
-          :loading-more="loadingMoreMessages" :upload-progress="uploadProgress" :has-reply="!!replyToMessage"
-          @load-more="handleLoadMore" @reply="handleReplyMessage" @burn="handleBurnMessage" @edit="handleEditMessage"
-          @resend="handleResendMessage" @sync="handleAudioSync" @scroll-change="handleScrollChange"
-          @voice-call="handleVoiceCall" />
+      <MePanel
+        v-if="activeTab === 'me'"
+        class="app-page-panel"
+        :ws-connected="wsConnected"
+        :is-dark="isDarkMode"
+        :auto-refresh="autoRefresh"
+        @toggle-theme="toggleTheme"
+        @toggle-auto-refresh="toggleAutoRefresh"
+      />
 
-        <!-- 新消息提示按钮 -->
-        <Transition name="new-msg-fade">
-          <button v-if="totalUnreadCount > 0" class="new-message-tip" @click="handleScrollToNewMessage">
+      <!-- 主聊天区域 -->
+      <main v-show="showChat" class="chat-main">
+        <!-- 聊天头部 -->
+        <header class="chat-header">
+          <button v-if="isMobile && mobileChatOpen" class="chat-back-btn" aria-label="返回消息" @click="closeMobileChat">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
-              <path d="M12 5v14M19 12l-7 7-7-7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M15 18l-6-6 6-6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
-            <span>{{ unreadMessageText }}</span>
           </button>
-        </Transition>
-      </section>
+          <ChatHeader :room-name="currentRoom?.name" :total-users="currentRoom?.totalUsers || 0"
+            :online-users="currentRoom?.onlineUsers || 0" :ws-connected="wsConnected"
+            :is-private-room="currentRoom?.isPrivate || false" :typing-users="typingUsers"
+            :is-locked="currentRoom?.lock === 1" :intimacy-info="intimacyStore.currentIntimacy"
+            :show-floating-hearts="showFloatingHearts" :hearts-animation-key="heartsAnimationKey"
+            @toggle-intimacy-panel="handleToggleIntimacyPanel" />
 
-      <!-- 输入区域 -->
-      <footer class="input-area">
-        <!-- 一起听：邀请/等待气泡（非 toast，显示在输入框上方） -->
-        <ListenInviteBubble />
-        <InputBar ref="inputBarRef" :disabled="isInputDisabled" :reply-to="replyToMessage" :is-admin="userStore.isAdmin"
-          :current-room="currentRoom" :deleted-count="deletedCount"
-          :recording-level="recordLevel" :recording-seconds="recordSeconds" :recording-ready="recordReady" :recording-active="recordActive" @send="handleSendMessage"
-          @send-image="handleSendImage" @send-video="handleSendVideo" @send-audio="handleSendAudio" @send-file="handleSendFile"
-          @start-recording="handleStartRecording" @stop-recording="handleStopRecording" @cancel-recording="handleCancelRecording" @typing="handleTyping"
-          @cancel-reply="handleCancelReply" @toggle-lock="handleToggleLock" @clear-room="handleClearRoom"
-          @restore-room="handleRestoreRoom" @open-history="handleOpenHistory" @voice-call="handleAttachVoiceCall" />
-      </footer>
-    </main>
+          <!-- 亲密度面板 -->
+          <IntimacyPanel :visible="showIntimacyPanel" :intimacy-info="intimacyStore.currentIntimacy"
+            :levels="intimacyStore.levels" :interaction="intimacyStore.interaction" :current-user="userStore.userInfo"
+            :partner="intimacyPartner" @close="handleCloseIntimacyPanel"
+            @toggle-exp-toast="handleToggleExpToast" @toggle-bond-effect="handleToggleBondEffect" />
+        </header>
+
+        <!-- 消息区域 -->
+        <section class="messages-area">
+          <MessageList ref="messageListRef" :messages="messages" :loading="messagesLoading" :has-more="hasMoreMessages"
+            :loading-more="loadingMoreMessages" :upload-progress="uploadProgress" :has-reply="!!replyToMessage"
+            @load-more="handleLoadMore" @reply="handleReplyMessage" @burn="handleBurnMessage" @edit="handleEditMessage"
+            @resend="handleResendMessage" @sync="handleAudioSync" @scroll-change="handleScrollChange"
+            @voice-call="handleVoiceCall" />
+
+          <!-- 新消息提示按钮 -->
+          <Transition name="new-msg-fade">
+            <button v-if="totalUnreadCount > 0" class="new-message-tip" @click="handleScrollToNewMessage">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                <path d="M12 5v14M19 12l-7 7-7-7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span>{{ unreadMessageText }}</span>
+            </button>
+          </Transition>
+        </section>
+
+        <!-- 输入区域 -->
+        <footer class="input-area">
+          <!-- 一起听：邀请/等待气泡（非 toast，显示在输入框上方） -->
+          <ListenInviteBubble />
+          <InputBar ref="inputBarRef" :disabled="isInputDisabled" :reply-to="replyToMessage" :is-admin="userStore.isAdmin"
+            :current-room="currentRoom" :deleted-count="deletedCount"
+            :recording-level="recordLevel" :recording-seconds="recordSeconds" :recording-ready="recordReady" :recording-active="recordActive" @send="handleSendMessage"
+            @send-image="handleSendImage" @send-video="handleSendVideo" @send-audio="handleSendAudio" @send-file="handleSendFile"
+            @start-recording="handleStartRecording" @stop-recording="handleStopRecording" @cancel-recording="handleCancelRecording" @typing="handleTyping"
+            @cancel-reply="handleCancelReply" @toggle-lock="handleToggleLock" @clear-room="handleClearRoom"
+            @restore-room="handleRestoreRoom" @open-history="handleOpenHistory" @voice-call="handleAttachVoiceCall" />
+        </footer>
+      </main>
+    </div>
+
+    <AppTabBar
+      v-if="isMobile && !mobileChatOpen"
+      :active="activeTab"
+      :unread="unreadRoomCount"
+      @change="switchTab"
+    />
 
     <!-- 一起听：右下角悬浮胶囊（会话进行中常驻，可展开/收起） -->
     <ListenPill />
@@ -191,7 +229,11 @@
 <script setup lang="ts">
 import { ref, reactive, computed, nextTick, watch, onMounted, onUnmounted } from 'vue'
 import { message, Modal } from 'ant-design-vue'
-import Sidebar from '@/components/index/Sidebar.vue'
+import AppRail from '@/components/layout/AppRail.vue'
+import AppTabBar from '@/components/layout/AppTabBar.vue'
+import MessagesPanel from '@/components/panels/MessagesPanel.vue'
+import MembersPanel from '@/components/panels/MembersPanel.vue'
+import MePanel from '@/components/panels/MePanel.vue'
 import ChatHeader from '@/components/index/ChatHeader.vue'
 import MessageList from '@/components/index/MessageList.vue'
 import InputBar from '@/components/index/InputBar.vue'
@@ -218,6 +260,7 @@ import { KARAOKE_ENABLED } from '@/config/features'
 import { audioSessionType, requestMicStream, restoreAudioSession } from '@/utils/audioSession'
 import { reportMicDiagnostic } from '@/utils/micDiagnostics'
 import type { ChatMessageItem } from '@/store/chat'
+import type { AppTabKey } from '@/types/appShell'
 
 // 使用用户 store
 const userStore = useUserStore()
@@ -232,7 +275,7 @@ const voiceCallStore = useVoiceCallStore()
 const karaokeStore = useKaraokeStore()
 
 // 使用深色模式 composable
-const { toggle: toggleDarkMode } = useDarkMode()
+const { toggle: toggleDarkMode, isDarkMode } = useDarkMode()
 
 // 使用聊天组合式函数
 const { wsStore, chatStore, initChat, destroyChat, enterRoom, broadcastMessage, sendTyping, toggleRoomLock, clearRoomMessages: broadcastClearRoom, restoreRoomMessages: broadcastRestoreRoom } = useChat()
@@ -242,8 +285,61 @@ const messageListRef = ref<InstanceType<typeof MessageList>>()
 // 输入栏引用
 const inputBarRef = ref<InstanceType<typeof InputBar>>()
 
-// 响应式状态
-const sidebarOpen = ref(false)
+// App 壳：移动端底部 Tab / PC 左侧 Rail 共用同一份状态
+const activeTab = ref<AppTabKey>('messages')
+const mobileChatOpen = ref(false)
+const isMobile = ref(typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches)
+const mobileMediaQuery = typeof window !== 'undefined' ? window.matchMedia('(max-width: 768px)') : null
+
+const autoRefresh = ref(false)
+let autoRefreshTimer: ReturnType<typeof setInterval> | null = null
+
+const switchTab = (tab: AppTabKey) => {
+  activeTab.value = tab
+  if (isMobile.value) mobileChatOpen.value = false
+}
+
+const closeMobileChat = () => {
+  mobileChatOpen.value = false
+}
+
+const syncMobileLayout = (event: MediaQueryListEvent) => {
+  isMobile.value = event.matches
+  if (!event.matches) mobileChatOpen.value = false
+}
+
+const stopAutoRefresh = () => {
+  if (autoRefreshTimer) {
+    clearInterval(autoRefreshTimer)
+    autoRefreshTimer = null
+  }
+}
+
+const toggleAutoRefresh = () => {
+  autoRefresh.value = !autoRefresh.value
+  stopAutoRefresh()
+  if (!autoRefresh.value) return
+  autoRefreshTimer = setInterval(() => {
+    if (document.visibilityState === 'hidden') return
+    void handleRefresh()
+  }, 15000)
+}
+
+const unreadRoomCount = computed(() =>
+  (roomList.value || []).reduce((sum, room: any) => sum + (Number(room.unreadCount) || 0), 0)
+)
+
+const memberList = computed(() =>
+  (wsStore.onlineUsers || [])
+    .filter((user: any) => Number(user.user_id) !== Number(userStore.userInfo?.id))
+    .map((user: any) => ({
+      user_id: Number(user.user_id),
+      nick_name: user.nick_name || user.nickname || '用户',
+      avatar: user.avatar || ''
+    }))
+)
+
+const showChat = computed(() => activeTab.value === 'messages' && (!isMobile.value || mobileChatOpen.value))
 
 // 聊天记录 / 媒体库 / 统计面板
 const showHistoryPanel = ref(false)
@@ -316,12 +412,6 @@ const messages = computed(() => chatStore.messages)
 // 房间列表
 const roomList = ref<any[]>([])
 
-// 联系人列表虚拟数据
-const contactList = ref([
-  { id: 1, nickname: '张三', avatar: '', sign: '今天天气不错', online: true },
-  { id: 2, nickname: '李四', avatar: '', sign: '忙碌中...', online: false }
-])
-
 // 消息加载状态
 const messagesLoading = ref(false)
 const hasMoreMessages = ref(false)
@@ -351,6 +441,8 @@ const isInputDisabled = computed(() => {
 // ==================== 生命周期 ====================
 
 onMounted(async () => {
+  mobileMediaQuery?.addEventListener('change', syncMobileLayout)
+
   // 初始化用户信息
   userStore.initUserInfo()
 
@@ -532,6 +624,9 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  mobileMediaQuery?.removeEventListener('change', syncMobileLayout)
+  stopAutoRefresh()
+
   // 清理 WebSocket
   destroyChat()
 
@@ -1184,13 +1279,10 @@ const submitJoinRoom = async () => {
 
 // ==================== 房间操作 ====================
 
-const toggleSidebar = () => { sidebarOpen.value = !sidebarOpen.value }
-const closeSidebar = () => { sidebarOpen.value = false }
 const toggleTheme = () => {
   // 使用 composable 切换深色模式（会自动更新 html 元素的 class）
   toggleDarkMode()
 }
-const handleSelectContact = (contact: any) => { }
 
 const handleSelectRoom = async (room: any) => {
   if (!room || !room.id) {
@@ -1237,7 +1329,8 @@ const handleSelectRoom = async (room: any) => {
   }
 
   localStorage.setItem('currentRoomId', String(roomId))
-  closeSidebar()
+  activeTab.value = 'messages'
+  if (isMobile.value) mobileChatOpen.value = true
 
   // 加载房间消息
   await loadRoomMessages(roomId)
@@ -1320,7 +1413,6 @@ const handleSelectRoom = async (room: any) => {
   }
 }
 
-const handleAddContact = () => { }
 // 刷新：重载房间列表 + 当前房间消息
 const handleRefresh = async () => {
   await loadUserRooms()
@@ -1337,6 +1429,7 @@ const handleLeaveRoomAction = async (room: any) => {
       await loadUserRooms()
       if (currentRoom.value?.id === room.id) {
         currentRoom.value = null
+        mobileChatOpen.value = false
         chatStore.clearMessages()
       }
     } else {
@@ -1506,6 +1599,18 @@ const handleVoiceCall = async (payload: { userId: number; nickname: string; avat
 }
 
 // 语音通话：从附件面板发起（房间内选在线用户）
+const handleMemberCall = async (member: { user_id: number; nick_name: string; avatar?: string }) => {
+  if (!wsStore.isAuthed) {
+    message.warning('连接尚未就绪，请稍后再试')
+    return
+  }
+  if (!currentRoom.value?.id) {
+    message.warning('请先进入房间')
+    return
+  }
+  await voiceCallStore.startCall(Number(member.user_id), member.nick_name || '用户', member.avatar || '')
+}
+
 const handleAttachVoiceCall = async () => {
   handleCancelRecording()
   if (!wsStore.isAuthed) {
@@ -2810,9 +2915,12 @@ html.dark-mode .chat-app {
   background: $bg-color-page-dark;
   color: $text-primary-dark;
 
-  .chat-sidebar {
-    background: $bg-color-elevated-dark;
+  .app-side {
     border-color: $border-base-dark;
+  }
+
+  .app-page-panel {
+    background: $bg-color-dark;
   }
 
   .chat-main {
@@ -2943,15 +3051,6 @@ html.dark-mode .chat-app {
     }
   }
 
-  // 深色模式 - 菜单按钮
-  .menu-btn {
-    color: $text-secondary-dark;
-
-    &:active {
-      background: rgba($primary-color, 0.15);
-    }
-  }
-
   // 深色模式 - 新消息提示
   .new-message-tip {
     background: $bg-color-elevated-dark;
@@ -2966,14 +3065,31 @@ html.dark-mode .chat-app {
   }
 }
 
-// 侧边栏
-.chat-sidebar {
-  width: 320px;
+// App 壳：Rail 之外的工作区
+.app-workspace {
+  flex: 1;
+  min-width: 0;
   height: 100%;
-  background: $bg-color-elevated;
-  border-right: 1px solid $border-base;
-  flex-shrink: 0;
+  display: flex;
   overflow: hidden;
+}
+
+// 消息列表列（PC 固定宽度，移动端整页）
+.app-side {
+  width: 320px;
+  flex-shrink: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-right: 1px solid $border-base;
+}
+
+// 成员 / 我的整页
+.app-page-panel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: $bg-color;
 }
 
 // 主聊天区域 - 关键的flex布局
@@ -3000,18 +3116,17 @@ html.dark-mode .chat-app {
   border-bottom: 1px solid $border-base;
 }
 
-.menu-btn {
-  display: none;
-  width: 36px;
-  height: 36px;
+.chat-back-btn {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
   border: none;
+  border-radius: $border-radius-base;
   background: transparent;
   color: $text-secondary;
   cursor: pointer;
-  border-radius: 8px;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
 
   &:active {
     background: rgba($primary-color, 0.1);
@@ -3101,11 +3216,6 @@ html.dark-mode .chat-app {
   position: relative;
 }
 
-// 移动端遮罩
-.mobile-overlay {
-  display: none;
-}
-
 // 紧凑表单样式
 :deep(.compact-form) {
   .ant-form-item {
@@ -3118,38 +3228,42 @@ html.dark-mode .chat-app {
   }
 }
 
-// 移动端适配
-@media (max-width: 1024px) {
-  .chat-sidebar {
-    position: fixed;
-    top: 0;
-    left: 0;
-    bottom: 0;
-    width: 85%;
-    max-width: 300px;
-    transform: translateX(-100%);
-    z-index: 1000;
-    transition: transform 0.25s ease;
+// 平板：收窄列表列
+@media (max-width: 1023px) {
+  .app-side {
+    width: 280px;
+  }
+}
 
-    &.sidebar-open {
-      transform: translateX(0);
-      box-shadow: 4px 0 20px rgba(0, 0, 0, 0.15);
-    }
+// 移动端：底部 Tab + 单页
+@media (max-width: 768px) {
+  .chat-app {
+    flex-direction: column;
   }
 
-  .menu-btn {
-    display: flex;
+  .app-workspace {
+    flex-direction: column;
+    height: auto;
+    min-height: 0;
   }
 
-  .mobile-overlay {
-    display: block;
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(0, 0, 0, 0.4);
-    z-index: 999;
+  .app-side {
+    width: 100%;
+    flex: 1;
+    min-height: 0;
+    border-right: none;
+  }
+
+  .app-page-panel {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .chat-main {
+    width: 100%;
+    flex: 1;
+    min-height: 0;
+    height: auto;
   }
 
   .chat-header {

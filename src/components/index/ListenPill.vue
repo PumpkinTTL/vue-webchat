@@ -323,7 +323,8 @@ onBeforeUnmount(() => {
 // 移动端：贴底全宽
 @media (max-width: 768px) {
   .lp-pill {
-    right: 8px; left: 8px; bottom: 76px;
+    right: 8px; left: 8px;
+    bottom: calc(70px + env(safe-area-inset-bottom, 0px));
     width: auto; max-width: none;
   }
 }

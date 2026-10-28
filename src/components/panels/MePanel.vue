@@ -1,0 +1,289 @@
+<template>
+  <section class="me-panel">
+    <header class="panel-head">
+      <div class="panel-head__text">
+        <h1>我的</h1>
+        <p>账号、外观与连接状态</p>
+      </div>
+    </header>
+
+    <div class="panel-body">
+      <UserCard />
+
+      <div class="me-card">
+        <div class="me-row">
+          <div class="me-row__text">
+            <strong>外观</strong>
+            <span>{{ isDark ? '深色模式' : '浅色模式' }}</span>
+          </div>
+          <button
+            type="button"
+            class="me-switch"
+            :class="{ 'is-on': isDark }"
+            role="switch"
+            :aria-checked="isDark"
+            aria-label="切换深色模式"
+            @click="emit('toggle-theme')"
+          >
+            <span />
+          </button>
+        </div>
+
+        <div class="me-row">
+          <div class="me-row__text">
+            <strong>连接</strong>
+            <span>{{ wsConnected ? 'WebSocket 已连接' : 'HTTP 备用连接' }}</span>
+          </div>
+          <span class="me-status" :class="{ 'is-online': wsConnected }">
+            <i />
+            {{ wsConnected ? '在线' : '重连中' }}
+          </span>
+        </div>
+
+        <div class="me-row">
+          <div class="me-row__text">
+            <strong>消息列表自动刷新</strong>
+            <span>页面在前台时每 15 秒刷新一次</span>
+          </div>
+          <button
+            type="button"
+            class="me-switch"
+            :class="{ 'is-on': autoRefresh }"
+            role="switch"
+            :aria-checked="autoRefresh"
+            aria-label="切换消息列表自动刷新"
+            @click="emit('toggle-auto-refresh')"
+          >
+            <span />
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import UserCard from '@/components/index/UserCard.vue'
+
+withDefaults(
+  defineProps<{
+    wsConnected?: boolean
+    isDark?: boolean
+    autoRefresh?: boolean
+  }>(),
+  { wsConnected: false, isDark: false, autoRefresh: false }
+)
+
+const emit = defineEmits<{
+  'toggle-theme': []
+  'toggle-auto-refresh': []
+}>()
+</script>
+
+<style scoped lang="scss">
+@import '@/styles/variables.scss';
+
+.me-panel {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: $bg-color;
+}
+
+.panel-head {
+  flex-shrink: 0;
+  padding: 18px 16px 12px;
+  background: $bg-color-elevated;
+  border-bottom: 1px solid $border-light;
+}
+
+.panel-head__text {
+  h1 {
+    margin: 0;
+    font-family: $font-family-heading;
+    font-size: $font-size-xl;
+    font-weight: 600;
+    color: $text-primary;
+    line-height: 1.2;
+  }
+
+  p {
+    margin: 4px 0 0;
+    font-size: $font-size-xs;
+    color: $text-tertiary;
+  }
+}
+
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: $spacing-lg $spacing-md;
+}
+
+.panel-body :deep(.user-card-wrapper) {
+  width: min(560px, 100%);
+  margin: 0 auto;
+  border: 1px solid $border-base;
+  border-radius: $border-radius-lg;
+  background: $bg-color-elevated;
+  overflow: hidden;
+}
+
+.me-card {
+  width: min(560px, 100%);
+  margin: $spacing-md auto 0;
+  padding: 0 $spacing-md;
+  border: 1px solid $border-base;
+  border-radius: $border-radius-lg;
+  background: $bg-color-elevated;
+}
+
+.me-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $spacing-md;
+  min-height: 64px;
+  padding: 10px 0;
+  border-top: 1px solid $border-light;
+
+  &:first-child {
+    border-top: none;
+  }
+}
+
+.me-row__text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+
+  strong {
+    font-size: $font-size-base;
+    font-weight: 500;
+    color: $text-primary;
+  }
+
+  span {
+    font-size: $font-size-xs;
+    color: $text-tertiary;
+  }
+}
+
+.me-switch {
+  position: relative;
+  width: 44px;
+  height: 26px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 999px;
+  background: $border-base;
+  cursor: pointer;
+  transition: background-color $transition-fast;
+
+  span {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: $bg-color-elevated;
+    box-shadow: $box-shadow-sm;
+    transition: transform $transition-fast;
+  }
+
+  &.is-on {
+    background: $primary-color;
+
+    span {
+      transform: translateX(18px);
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid $primary-color;
+    outline-offset: 2px;
+  }
+}
+
+.me-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: $font-size-xs;
+  color: $text-tertiary;
+
+  i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: $warning-color;
+  }
+
+  &.is-online {
+    color: $success-color;
+
+    i {
+      background: $success-color;
+    }
+  }
+}
+
+:global(.dark-mode) .me-panel {
+  background: $bg-color-dark;
+}
+
+:global(.dark-mode) .panel-head {
+  background: $bg-color-elevated-dark;
+  border-color: $border-light-dark;
+
+  h1 {
+    color: $text-primary-dark;
+  }
+
+  p {
+    color: $text-tertiary-dark;
+  }
+}
+
+:global(.dark-mode) .panel-body :deep(.user-card-wrapper) {
+  border-color: $border-base-dark;
+  background: $bg-color-elevated-dark;
+}
+
+:global(.dark-mode) .me-card {
+  border-color: $border-base-dark;
+  background: $bg-color-elevated-dark;
+}
+
+:global(.dark-mode) .me-row {
+  border-color: $border-light-dark;
+}
+
+:global(.dark-mode) .me-row__text {
+  strong {
+    color: $text-primary-dark;
+  }
+
+  span {
+    color: $text-tertiary-dark;
+  }
+}
+
+:global(.dark-mode) .me-switch {
+  background: $border-base-dark;
+
+  span {
+    background: $bg-color-page-dark;
+  }
+
+  &.is-on {
+    background: $primary-color;
+  }
+}
+</style>
