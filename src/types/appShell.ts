@@ -1,1 +1,1 @@
-export type AppTabKey = 'messages' | 'members' | 'me'
+export type AppTabKey = 'messages' | 'me'

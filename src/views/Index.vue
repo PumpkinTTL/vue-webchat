@@ -21,16 +21,6 @@
         @refresh="handleRefresh"
       />
 
-      <MembersPanel
-        v-if="activeTab === 'members'"
-        class="app-page-panel"
-        :members="memberList"
-        :room-name="currentRoom?.name || ''"
-        :has-room="!!currentRoom?.id"
-        :can-call="wsStore.isAuthed"
-        @call="handleMemberCall"
-      />
-
       <MePanel
         v-if="activeTab === 'me'"
         class="app-page-panel"
@@ -232,7 +222,6 @@ import { message, Modal } from 'ant-design-vue'
 import AppRail from '@/components/layout/AppRail.vue'
 import AppTabBar from '@/components/layout/AppTabBar.vue'
 import MessagesPanel from '@/components/panels/MessagesPanel.vue'
-import MembersPanel from '@/components/panels/MembersPanel.vue'
 import MePanel from '@/components/panels/MePanel.vue'
 import ChatHeader from '@/components/index/ChatHeader.vue'
 import MessageList from '@/components/index/MessageList.vue'
@@ -290,7 +279,7 @@ const APP_TAB_STORAGE_KEY = 'appActiveTab'
 const APP_CHAT_OPEN_KEY = 'appMobileChatOpen'
 const readSavedTab = (): AppTabKey => {
   const saved = localStorage.getItem(APP_TAB_STORAGE_KEY)
-  return saved === 'members' || saved === 'me' ? saved : 'messages'
+  return saved === 'me' ? saved : 'messages'
 }
 const activeTab = ref<AppTabKey>(readSavedTab())
 const mobileChatOpen = ref(false)
@@ -341,16 +330,6 @@ const toggleAutoRefresh = () => {
 
 const unreadRoomCount = computed(() =>
   (roomList.value || []).reduce((sum, room: any) => sum + (Number(room.unreadCount) || 0), 0)
-)
-
-const memberList = computed(() =>
-  (wsStore.onlineUsers || [])
-    .filter((user: any) => Number(user.user_id) !== Number(userStore.userInfo?.id))
-    .map((user: any) => ({
-      user_id: Number(user.user_id),
-      nick_name: user.nick_name || user.nickname || '用户',
-      avatar: user.avatar || ''
-    }))
 )
 
 const showChat = computed(() => activeTab.value === 'messages' && (!isMobile.value || mobileChatOpen.value))
@@ -1626,18 +1605,6 @@ const handleVoiceCall = async (payload: { userId: number; nickname: string; avat
 }
 
 // 语音通话：从附件面板发起（房间内选在线用户）
-const handleMemberCall = async (member: { user_id: number; nick_name: string; avatar?: string }) => {
-  if (!wsStore.isAuthed) {
-    message.warning('连接尚未就绪，请稍后再试')
-    return
-  }
-  if (!currentRoom.value?.id) {
-    message.warning('请先进入房间')
-    return
-  }
-  await voiceCallStore.startCall(Number(member.user_id), member.nick_name || '用户', member.avatar || '')
-}
-
 const handleAttachVoiceCall = async () => {
   handleCancelRecording()
   if (!wsStore.isAuthed) {

@@ -44,8 +44,7 @@ const emit = defineEmits<{
 
 .app-tabbar {
   flex-shrink: 0;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  display: flex;
   padding-bottom: env(safe-area-inset-bottom, 0px);
   border-top: 1px solid $border-base;
   background: $bg-color-elevated;
@@ -53,6 +52,7 @@ const emit = defineEmits<{
 
 .app-tabbar__item {
   position: relative;
+  flex: 1;
   min-height: $app-tabbar-height;
   padding: 6px 0;
   display: flex;

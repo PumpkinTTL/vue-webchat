@@ -45,7 +45,6 @@ declare module 'vue' {
     KaraokeRoom: typeof import('./src/components/karaoke/KaraokeRoom.vue')['default']
     ListenInviteBubble: typeof import('./src/components/index/ListenInviteBubble.vue')['default']
     ListenPill: typeof import('./src/components/index/ListenPill.vue')['default']
-    MembersPanel: typeof import('./src/components/panels/MembersPanel.vue')['default']
     MePanel: typeof import('./src/components/panels/MePanel.vue')['default']
     MessageItem: typeof import('./src/components/index/MessageItem.vue')['default']
     MessageList: typeof import('./src/components/index/MessageList.vue')['default']
