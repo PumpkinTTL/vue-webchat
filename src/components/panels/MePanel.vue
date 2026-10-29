@@ -57,13 +57,36 @@
             <span />
           </button>
         </div>
+
+        <div v-if="adminAllowed" class="me-row">
+          <div class="me-row__text">
+            <strong>后台管理</strong>
+            <span>聊天记录、用户、房间与令牌</span>
+          </div>
+          <a class="me-link" href="/admin" target="_blank" rel="noopener">打开后台</a>
+        </div>
       </div>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
+import { onMounted, ref } from 'vue'
 import UserCard from '@/components/index/UserCard.vue'
+import { adminApi } from '@/apis/admin'
+import { useUserStore } from '@/store/user'
+
+const userStore = useUserStore()
+const adminAllowed = ref(false)
+onMounted(async () => {
+  if (Number(userStore.userInfo?.id) !== 3306) return
+  try {
+    await adminApi.session()
+    adminAllowed.value = true
+  } catch {
+    adminAllowed.value = false
+  }
+})
 
 withDefaults(
   defineProps<{
@@ -207,6 +230,35 @@ const emit = defineEmits<{
   &:focus-visible {
     outline: 2px solid $primary-color;
     outline-offset: 2px;
+  }
+}
+
+.me-link {
+  flex-shrink: 0;
+  min-height: $control-height-md;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 $spacing-sm;
+  border-radius: $border-radius-sm;
+  color: $primary-color;
+  font-size: $font-size-xs;
+  text-decoration: none;
+
+  &:hover {
+    background: $surface-hover;
+  }
+
+  &:focus-visible {
+    outline: 2px solid $primary-color;
+    outline-offset: 2px;
+  }
+}
+
+.dark-mode .me-link {
+  color: $primary-light;
+
+  &:hover {
+    background: $surface-hover-dark;
   }
 }
 

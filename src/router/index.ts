@@ -22,6 +22,15 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin',
+    name: 'Admin',
+    component: () => import('@/views/Admin.vue'),
+    meta: {
+      title: '后台管理',
+      requiresAuth: true
+    }
+  },
+  {
     path: '/test',
     name: 'Test',
     component: () => import('@/views/Test.vue'),

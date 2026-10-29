@@ -3,6 +3,7 @@ import { ref, computed } from 'vue'
 import type {
   ConnectionStatus,
   OnlineUser,
+  AdminChangedResponse,
   ServerMessage,
   ClientMessage,
   MessageResponse,
@@ -144,6 +145,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
   let onMessageBurned: ((data: MessageBurnedResponse) => void) | null = null
   let onMessageEdited: ((data: MessageEditedResponse) => void) | null = null
   let onRoomCleared: ((data: RoomClearedResponse) => void) | null = null
+  let onAdminChanged: ((data: AdminChangedResponse) => void) | null = null
   let onRoomLockChanged: ((data: RoomLockChangedResponse) => void) | null = null
   let onIntimacyStart: ((data: IntimacyStartResponse) => void) | null = null
   let onIntimacyComplete: ((data: IntimacyCompleteResponse) => void) | null = null
@@ -789,6 +791,16 @@ export const useWebSocketStore = defineStore('websocket', () => {
         }
         break
 
+      case 'session_revoked':
+        disconnect()
+        localStorage.removeItem('userInfo')
+        window.location.replace('/login')
+        break
+
+      case 'admin_changed':
+        onAdminChanged?.(data)
+        break
+
       case 'room_cleared':
         if (onRoomCleared) {
           onRoomCleared(data)
@@ -1139,6 +1151,10 @@ export const useWebSocketStore = defineStore('websocket', () => {
     onRoomCleared = callback
   }
 
+  function setOnAdminChanged(callback: typeof onAdminChanged) {
+    onAdminChanged = callback
+  }
+
   function setOnRoomLockChanged(callback: typeof onRoomLockChanged) {
     onRoomLockChanged = callback
   }
@@ -1314,6 +1330,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
     setOnMessageBurned,
     setOnMessageEdited,
     setOnRoomCleared,
+    setOnAdminChanged,
     setOnRoomLockChanged,
     setOnIntimacyStart,
     setOnIntimacyComplete,

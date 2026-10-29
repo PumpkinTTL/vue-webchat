@@ -1,0 +1,120 @@
+import axios from 'axios'
+import request from '@/utils/request'
+import { getUserInfo } from '@/utils/storage'
+
+export type AdminTime = string | number | null
+export type TokenKind = 'access' | 'refresh'
+export type MessageAction = 'delete' | 'restore' | 'purge'
+export interface AdminSession { id: number; nick_name: string }
+export interface AdminOverview {
+  users: number; rooms: number; messages: number; deleted_messages: number
+  active_tokens: number; active_refresh_tokens: number
+}
+export interface AdminPage<T> { list: T[]; total: number; page: number; page_size: number }
+export interface PageQuery { page: number; page_size: number }
+export interface MessageQuery extends PageQuery {
+  keyword?: string; room_id?: number; user_id?: number; type?: number
+  deleted: 'active' | 'deleted' | 'all'; from?: string; to?: string
+}
+export interface AdminMessage {
+  id: number; room_id: number; room_name: string; user_id: number; nick_name: string
+  message_type: number; content: unknown; file_info: unknown; extra_data: unknown
+  create_time: AdminTime; delete_time: AdminTime; read_count: number
+}
+export interface AdminUser {
+  id: number; nick_name: string; avatar: string; sign: string
+  status: number; is_ban: number | boolean; create_time: AdminTime
+}
+export interface TokenQuery extends PageQuery {
+  kind: TokenKind; user_id?: number; state: 'all' | 'active' | 'inactive'
+}
+export interface AdminToken {
+  ref: string; label: string; user_id: number; nick_name: string
+  status: number | string; effective_status: number | string; ip: string
+  create_time: AdminTime; expire_time: AdminTime; current: boolean | number
+}
+export interface AdminRoom {
+  id: number; name: string; description: string; owner_id: number; owner_name: string
+  private: number | boolean; room_type: number | string; lock: number | boolean; status: number
+  create_time: AdminTime; member_count: number; message_count: number; deleted_count: number
+}
+export interface AdminRoomDetail extends AdminRoom {
+  members: { user_id: number; nick_name: string; status: number; join_time: AdminTime }[]
+  counts: { messages: number; reads: number; members: number; intimacy: number; sessions: number; recordings: number }
+}
+export interface AdminEvent {
+  id: number; admin_id: number; action: string; target_type: string; target_id: string | number
+  payload: unknown; ip: string; create_time: AdminTime
+}
+interface Envelope<T> { code: number; msg: string; data: T }
+export type AdminMutationResult = { affected?: number } | null
+
+export class AdminApiError extends Error {
+  readonly status: number
+  readonly code?: number
+  constructor(msg: string, status = 0, code?: number) {
+    super(msg)
+    this.name = 'AdminApiError'
+    this.status = status
+    this.code = code
+  }
+  get forbidden() { return [401, 403].includes(this.status) || [401, 403].includes(this.code ?? 0) }
+}
+
+// 管理接口自己处理 HTTP 错误，避免 session 探测触发全局提示、清登录或跳转。
+// 保留现有 axios JSON 转换；记录 HTTP 状态，因为 request 的响应拦截器只返回 body。
+async function adminRequest<T>(url: string, method: 'get' | 'post', payload?: object): Promise<T> {
+  const token = getUserInfo()?.token
+  let status = 0
+  const transforms = axios.defaults.transformResponse
+  const result = await request<Envelope<T>>({
+    url: `/admin${url}`,
+    method,
+    ...(method === 'get' ? { params: payload } : { data: payload }),
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    withCredentials: true,
+    validateStatus: () => true,
+    transformResponse: [
+      ...(Array.isArray(transforms) ? transforms : transforms ? [transforms] : []),
+      (body: Envelope<T>, _headers: unknown, httpStatus?: number) => {
+        status = httpStatus ?? 0
+        return body
+      },
+    ],
+  })
+  if (!result || result.code !== 0 || status >= 400) {
+    throw new AdminApiError(result?.msg || '管理请求失败，请稍后重试', status, result?.code)
+  }
+  return result.data
+}
+
+export const adminApi = {
+  session: () => adminRequest<AdminSession>('/session', 'get'),
+  overview: () => adminRequest<AdminOverview>('/overview', 'get'),
+  messages: (params: MessageQuery) => adminRequest<AdminPage<AdminMessage>>('/messages', 'get', params),
+  messageAction: (ids: number[], action: MessageAction, confirm?: string) => {
+    if (!ids.length || ids.length > 100) throw new Error('请选择 1–100 条消息')
+    if (action === 'purge' && confirm !== '永久删除') throw new Error('请明确确认永久删除')
+    return adminRequest<{ affected: number }>('/messages/action', 'post', {
+      ids, action, ...(action === 'purge' ? { confirm } : {}),
+    })
+  },
+  users: (params: PageQuery & { keyword?: string; id?: number }) =>
+    adminRequest<AdminPage<AdminUser>>('/users', 'get', params),
+  userStatus: (id: number, status: 0 | 1) =>
+    adminRequest<AdminMutationResult>(`/users/${id}/status`, 'post', { status }),
+  revokeUser: (userId: number) =>
+    adminRequest<AdminMutationResult>('/tokens/revoke-user', 'post', { user_id: userId }),
+  tokens: (params: TokenQuery) => adminRequest<AdminPage<AdminToken>>('/tokens', 'get', params),
+  revokeToken: (kind: TokenKind, ref: string) =>
+    adminRequest<AdminMutationResult>('/tokens/revoke', 'post', { kind, ref }),
+  cleanupTokens: (kind: TokenKind) => adminRequest<AdminMutationResult>('/tokens/cleanup', 'post', { kind }),
+  rooms: (params: PageQuery & { keyword?: string }) =>
+    adminRequest<AdminPage<AdminRoom>>('/rooms', 'get', params),
+  room: (id: number) => adminRequest<AdminRoomDetail>(`/rooms/${id}`, 'get'),
+  updateRoom: (id: number, data: { name: string; description: string; lock: 0 | 1 }) =>
+    adminRequest<AdminMutationResult>(`/rooms/${id}/update`, 'post', data),
+  deleteRoom: (id: number, confirmId: number) =>
+    adminRequest<AdminMutationResult>(`/rooms/${id}/delete`, 'post', { confirm_id: confirmId }),
+  events: (params: PageQuery) => adminRequest<AdminPage<AdminEvent>>('/events', 'get', params),
+}

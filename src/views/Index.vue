@@ -483,6 +483,48 @@ onMounted(async () => {
     }
   })
 
+  wsStore.setOnAdminChanged(async (data) => {
+    try {
+      if (data.action === 'messages' && data.room_id === currentRoom.value?.id) {
+        if (data.operation === 'messages.restore') {
+          const result = await getMessageList(data.room_id, 1, 100)
+          if (result.code === 0 && data.room_id === currentRoom.value?.id) {
+            mergeIncomingMessages(result.data.messages)
+          }
+        } else {
+          const ids = new Set((data.ids || []).map(String))
+          chatStore.messages.filter(item => ids.has(String(item.id))).forEach(item => chatStore.removeMessage(item.id))
+          chatStore.messages.forEach(item => {
+            if (item.replyTo && ids.has(String(item.replyTo.message_id))) item.replyTo.deleted = true
+          })
+        }
+      } else if (data.action === 'rooms') {
+        const result = await getUserRooms()
+        if (result.code !== 0 || !result.data) return
+        roomList.value = result.data
+        if (!currentRoom.value) return
+        const room = roomList.value.find((item: any) => Number(item.id) === currentRoom.value?.id)
+        if (room) {
+          currentRoom.value = { ...currentRoom.value, name: room.name, description: room.description, lock: room.lock }
+          chatStore.updateRoomLockStatus(room.lock === 1)
+        } else {
+          currentRoom.value = null
+          chatStore.setCurrentRoom(null)
+          mobileChatOpen.value = false
+          messagesLoading.value = false
+          clearBondNotification()
+          localStorage.removeItem('currentRoomId')
+          persistShellState()
+          wsStore.disconnect()
+          wsStore.connect()
+          message.info('当前房间已被管理员删除')
+        }
+      }
+    } catch {
+      message.warning('管理变更同步失败，请刷新页面')
+    }
+  })
+
   // 监听亲密度互动事件
   wsStore.setOnIntimacyStart(() => {
     intimacyStore.startInteraction()
@@ -633,6 +675,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  wsStore.setOnAdminChanged(null)
   mobileMediaQuery?.removeEventListener('change', syncMobileLayout)
   stopAutoRefresh()
 

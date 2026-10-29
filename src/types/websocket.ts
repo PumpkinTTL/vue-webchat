@@ -495,7 +495,22 @@ export interface ErrorResponse {
   msg: string
 }
 
+export interface AdminChangedResponse {
+  type: 'admin_changed'
+  action: 'messages' | 'rooms'
+  room_id?: number
+  operation?: 'messages.delete' | 'messages.restore' | 'messages.purge'
+  ids?: number[]
+}
+
+export interface SessionRevokedResponse {
+  type: 'session_revoked'
+  msg: string
+}
+
 export type ServerMessage =
+  | AdminChangedResponse
+  | SessionRevokedResponse
   | ConnectedResponse
   | AuthSuccessResponse
   | RoomJoinedResponse
