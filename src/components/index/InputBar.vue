@@ -211,7 +211,7 @@
             <div class="section-title">文件</div>
             <div class="menu-grid">
               <button class="menu-item" @click="selectImage">
-                <div class="menu-icon">
+                <div class="menu-icon menu-icon-image">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <rect x="3" y="3" width="18" height="18" rx="2" ry="2" stroke-width="2"/>
                     <circle cx="8.5" cy="8.5" r="1.5" stroke-width="2"/>
@@ -222,7 +222,7 @@
               </button>
 
               <button class="menu-item" @click="selectVideo">
-                <div class="menu-icon">
+                <div class="menu-icon menu-icon-video">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M23 7l-7 5 7 5V7zM14 5H3a2 2 0 00-2 2v10a2 2 0 002 2h11a2 2 0 002-2V7a2 2 0 00-2-2z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                   </svg>
@@ -231,7 +231,7 @@
               </button>
 
               <button class="menu-item" @click="selectFile">
-                <div class="menu-icon">
+                <div class="menu-icon menu-icon-file">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M13 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V9z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                     <path d="M13 2v7h7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -241,7 +241,7 @@
               </button>
 
               <button class="menu-item" @click="selectAudio">
-                <div class="menu-icon">
+                <div class="menu-icon menu-icon-audio">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M9 18V5l12-2v13" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                     <circle cx="6" cy="18" r="3" stroke-width="2"/>
@@ -258,7 +258,7 @@
             <div class="section-title">工具</div>
             <div class="menu-grid">
               <button class="menu-item" @click="handleOpenHistory">
-                <div class="menu-icon">
+                <div class="menu-icon menu-icon-history">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M3 3v5h5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                     <path d="M3.05 13A9 9 0 106 5.3L3 8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -269,7 +269,7 @@
               </button>
 
               <button class="menu-item" @click="$emit('voice-call')">
-                <div class="menu-icon">
+                <div class="menu-icon menu-icon-call">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                   </svg>
@@ -303,7 +303,7 @@
               </button>
 
               <button class="menu-item" @click="handleClearSoft">
-                <div class="menu-icon">
+                <div class="menu-icon menu-icon-clear">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                   </svg>
@@ -1396,25 +1396,48 @@ defineExpose({
   display: flex;
   align-items: center;
   justify-content: center;
-  color: $text-tertiary;
+  border-radius: $border-radius-base;
+  color: #fff;
 
   svg {
     width: $icon-control;
     height: $icon-control;
   }
-}
 
-.dark-mode .menu-icon {
-  color: $text-tertiary-dark;
-}
+  &.menu-icon-image,
+  &.menu-icon-call {
+    background: $menu-gradient-green;
+  }
 
-.menu-icon.menu-icon-lock.is-locked,
-.menu-icon.menu-icon-danger {
-  color: $danger-color;
-}
+  &.menu-icon-video {
+    background: $menu-gradient-blue;
+  }
 
-.menu-icon.menu-icon-restore {
-  color: $success-color;
+  &.menu-icon-file {
+    background: $menu-gradient-amber;
+  }
+
+  &.menu-icon-audio,
+  &.menu-icon-lock {
+    background: $menu-gradient-violet;
+  }
+
+  &.menu-icon-history {
+    background: $menu-gradient-cyan;
+  }
+
+  &.menu-icon-clear {
+    background: $menu-gradient-indigo;
+  }
+
+  &.menu-icon-danger,
+  &.menu-icon-lock.is-locked {
+    background: $menu-gradient-red;
+  }
+
+  &.menu-icon-restore {
+    background: $menu-gradient-teal;
+  }
 }
 
 // 菜单标签

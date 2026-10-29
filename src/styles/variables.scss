@@ -67,6 +67,16 @@ $bg-bubble-dark: #334155;         // slate-700
 // 特殊颜色
 $pink-color: #EC4899;             // 私密房间等
 
+// 附件菜单分类色（仅图标瓦片使用）
+$menu-gradient-green: linear-gradient(135deg, #10B981, #059669);
+$menu-gradient-blue: linear-gradient(135deg, #3B82F6, #2563EB);
+$menu-gradient-amber: linear-gradient(135deg, #F59E0B, #D97706);
+$menu-gradient-violet: linear-gradient(135deg, #8B5CF6, #7C3AED);
+$menu-gradient-cyan: linear-gradient(135deg, #06B6D4, #0891B2);
+$menu-gradient-indigo: linear-gradient(135deg, #6366F1, #4F46E5);
+$menu-gradient-red: linear-gradient(135deg, #EF4444, #DC2626);
+$menu-gradient-teal: linear-gradient(135deg, #14B8A6, #0D9488);
+
 // ==================== 间距 (数学化比例) ====================
 $spacing-xs: 4px;    // 0.25rem
 $spacing-sm: 8px;    // 0.5rem
