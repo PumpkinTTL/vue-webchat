@@ -79,7 +79,7 @@ import { useUserStore } from '@/store/user'
 const userStore = useUserStore()
 const adminAllowed = ref(false)
 onMounted(async () => {
-  if (Number(userStore.userInfo?.id) !== 3306) return
+  if (!userStore.isAdmin) return
   try {
     await adminApi.session()
     adminAllowed.value = true
