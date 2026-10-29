@@ -1,13 +1,9 @@
 <template>
-  <div
-    class="user-card-wrapper animate__animated animate__fadeIn"
-    style="--animate-duration: 0.4s"
-  >
+  <div class="user-card-wrapper">
     <div class="user-card">
       <div class="user-avatar-wrapper">
         <div
-          class="avatar-frame-container animate__animated animate__bounceIn"
-          style="--animate-duration: 0.5s"
+          class="avatar-frame-container"
           @click.stop="triggerAvatarUpload"
           :title="'点击更换头像'"
         >
@@ -51,23 +47,14 @@
             @change="handleAvatarChange"
           />
         </div>
-        <div
-          class="status-indicator animate__animated animate__bounceIn"
-          style="--animate-duration: 0.4s; --animate-delay: 0.15s"
-        ></div>
+        <div class="status-indicator"></div>
       </div>
 
       <div class="user-info" @click.stop="openProfileEdit" title="点击编辑资料">
-        <div
-          class="user-name animate__animated animate__fadeInLeft"
-          style="--animate-duration: 0.35s; --animate-delay: 0.05s"
-        >
+        <div class="user-name">
           {{ userInfo.nick_name || "用户" }}
         </div>
-        <div
-          class="user-id animate__animated animate__fadeInLeft"
-          style="--animate-duration: 0.35s; --animate-delay: 0.1s"
-        >
+        <div class="user-id">
           <span class="id-label">ID</span>
           <span class="id-value">{{ userInfo.id || "---" }}</span>
           <span class="edit-hint">
@@ -80,8 +67,7 @@
       </div>
 
       <button
-        class="logout-btn animate__animated animate__fadeIn"
-        style="--animate-duration: 0.3s; --animate-delay: 0.15s"
+        class="logout-btn"
         @click="handleLogout"
         title="退出登录"
       >
@@ -98,8 +84,7 @@
 
     <!-- 版本日志按钮 -->
     <button
-      class="version-log-btn animate__animated animate__fadeIn"
-      style="--animate-duration: 0.3s; --animate-delay: 0.2s"
+      class="version-log-btn"
       @click="showVersionLog = true"
     >
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
