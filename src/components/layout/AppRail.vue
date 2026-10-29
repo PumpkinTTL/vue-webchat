@@ -30,9 +30,8 @@
 
     <div class="app-rail__spacer" />
 
-    <div class="app-rail__status" :class="{ 'is-online': wsConnected }" :title="wsConnected ? '已连接' : '连接中'">
-      <span class="app-rail__dot" />
-    </div>
+    <span class="app-rail__status" :class="{ 'is-online': wsConnected }" role="img"
+      :aria-label="wsConnected ? '已连接' : '连接中'" :title="wsConnected ? '已连接' : '连接中'" />
   </nav>
 </template>
 
@@ -63,21 +62,19 @@ const emit = defineEmits<{
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 12px 8px;
-  border-right: 1px solid $border-base;
+  gap: $spacing-xs;
+  padding: $spacing-md $spacing-sm;
+  border-right: 1px solid $border-hairline;
   background: $bg-color-elevated;
 }
 
 .app-rail__logo {
-  width: 38px;
-  height: 38px;
-  margin-bottom: 10px;
+  width: $control-height-lg;
+  height: $control-height-lg;
+  margin-bottom: $spacing-sm;
   display: grid;
   place-items: center;
-  border-radius: $border-radius-base;
-  background: $primary-color;
-  color: #fff;
+  color: $primary-color;
 
   svg {
     width: $icon-nav;
@@ -89,18 +86,18 @@ const emit = defineEmits<{
   position: relative;
   width: $app-rail-item-size;
   min-height: $app-rail-item-size;
-  padding: 6px 0;
+  padding: $spacing-sm 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: $spacing-xs;
   border: none;
   border-radius: $border-radius-base;
   background: transparent;
   color: $text-tertiary;
   font-size: $font-size-xs;
-  font-weight: 500;
+  font-weight: $font-weight-medium;
   line-height: 1;
   cursor: pointer;
   transition: color $transition-fast, background-color $transition-fast;
@@ -113,18 +110,21 @@ const emit = defineEmits<{
   &::before {
     content: '';
     position: absolute;
-    left: -8px;
+    left: -$spacing-sm;
     top: 50%;
     width: 3px;
-    height: 22px;
-    border-radius: 0 3px 3px 0;
+    height: $icon-nav;
+    border-radius: 0 $border-radius-sm $border-radius-sm 0;
     background: transparent;
     transform: translateY(-50%);
     transition: background-color $transition-fast;
   }
 
+  &:hover {
+    background: $surface-hover;
+  }
+
   &.is-active {
-    background: rgba($primary-color, 0.08);
     color: $primary-color;
 
     &::before {
@@ -140,16 +140,16 @@ const emit = defineEmits<{
 
 .app-rail__badge {
   position: absolute;
-  top: 3px;
-  right: 6px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
+  top: $spacing-xs;
+  right: $spacing-xs;
+  min-width: $icon-inline;
+  height: $icon-inline;
+  padding: 0 $spacing-xs;
+  border-radius: $border-radius-round;
   background: $danger-color;
   color: #fff;
   font-size: $font-size-2xs;
-  line-height: 16px;
+  line-height: $icon-inline;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -159,21 +159,14 @@ const emit = defineEmits<{
 }
 
 .app-rail__status {
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: $bg-color-page;
-}
-
-.app-rail__dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+  width: $spacing-sm;
+  height: $spacing-sm;
+  margin: $spacing-sm;
+  flex-shrink: 0;
+  border-radius: $border-radius-round;
   background: $text-placeholder;
 
-  .is-online & {
+  &.is-online {
     background: $success-color;
   }
 }
@@ -181,8 +174,8 @@ const emit = defineEmits<{
 @media (max-width: 1023px) {
   .app-rail {
     width: $app-rail-width-compact;
-    padding-left: 6px;
-    padding-right: 6px;
+    padding-left: $spacing-xs;
+    padding-right: $spacing-xs;
   }
 
   .app-rail__item {
@@ -191,24 +184,35 @@ const emit = defineEmits<{
 }
 
 .dark-mode .app-rail {
-  border-color: $border-base-dark;
+  border-color: $border-hairline-dark;
   background: $bg-color-elevated-dark;
+}
+
+.dark-mode .app-rail__logo {
+  color: $primary-light;
 }
 
 .dark-mode .app-rail__item {
   color: $text-tertiary-dark;
 
+  &:hover {
+    background: $surface-hover-dark;
+  }
+
   &.is-active {
-    background: rgba($primary-light, 0.12);
     color: $primary-light;
 
     &::before {
       background: $primary-light;
     }
   }
+
+  &:focus-visible {
+    outline-color: $primary-light;
+  }
 }
 
-.dark-mode .app-rail__status {
-  background: $bg-color-page-dark;
+.dark-mode .app-rail__status:not(.is-online) {
+  background: $text-placeholder-dark;
 }
 </style>

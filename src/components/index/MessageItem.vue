@@ -160,7 +160,6 @@
                 
                 <!-- 引用显示 -->
                 <div v-if="message.replyTo" class="reply-quote reply-quote-other" @click.stop="handleScrollToReply">
-                  <div class="reply-quote-line"></div>
                   <div class="reply-quote-content">
                     <span class="reply-quote-nickname">{{ replyNickname }}:</span>
                     <span class="reply-quote-text">{{ replyQuoteText }}</span>
@@ -364,7 +363,6 @@
                 
                 <!-- 引用显示 -->
                 <div v-if="message.replyTo" class="reply-quote reply-quote-own" @click.stop="handleScrollToReply">
-                  <div class="reply-quote-line"></div>
                   <div class="reply-quote-content">
                     <span class="reply-quote-nickname">{{ replyNickname }}:</span>
                     <span class="reply-quote-text">{{ replyQuoteText }}</span>
@@ -423,7 +421,7 @@
 import { ref, computed } from 'vue'
 import { message as antMessage, Modal } from 'ant-design-vue'
 import { formatDuration } from '@/utils/video'
-import { hasUrl, separateTextAndUrls } from '@/utils/linkParser'
+import { separateTextAndUrls } from '@/utils/linkParser'
 import type { CallRecordInfo } from '@/types/websocket'
 import AudioPlayer from './AudioPlayer.vue'
 import { claimPlayback } from '@/utils/mediaPlayback'
@@ -618,17 +616,11 @@ const canEdit = computed(() => {
   return props.message.isOwn && props.message.type === 'text'
 })
 
-// 是否可以发起语音通话（仅对他人消息显示）
-const canCall = computed(() => {
-  const sender = props.message.sender
-  return !props.message.isOwn && !!sender?.id
-})
-
 // 链接相关
 const messageText = computed(() => props.message.text || props.message.content || '')
-const hasLink = computed(() => hasUrl(messageText.value))
 const linkData = computed(() => separateTextAndUrls(messageText.value))
 const displayUrls = computed(() => linkData.value.urls)
+const hasLink = computed(() => displayUrls.value.length > 0)
 
 // 引用昵称
 const replyNickname = computed(() => {
@@ -876,7 +868,7 @@ defineExpose({
 
 .system-badge {
   padding: 6px 14px;
-  background: rgba($text-tertiary, 0.08);
+  background: transparent;
   color: $text-tertiary;
   border-radius: $border-radius-round;
   font-size: $font-size-xs;
@@ -890,7 +882,7 @@ defineExpose({
   gap: $spacing-sm;
   padding: 7px 14px;
   border-radius: $border-radius-round;
-  background: rgba($text-tertiary, 0.08);
+  background: transparent;
   color: $text-tertiary;
   font-size: $font-size-xs;
   font-weight: $font-weight-medium;
@@ -915,12 +907,12 @@ defineExpose({
 }
 
 .dark-mode .system-badge {
-  background: rgba($text-tertiary-dark, 0.14);
+  background: transparent;
   color: $text-tertiary-dark;
 }
 
 .dark-mode .system-call {
-  background: rgba($text-tertiary-dark, 0.14);
+  background: transparent;
   color: $text-tertiary-dark;
 }
 
@@ -1127,7 +1119,7 @@ defineExpose({
   line-height: 1.55;
   background: $bg-color-elevated;
   color: $text-primary;
-  box-shadow: $box-shadow-sm;
+  box-shadow: none;
   word-wrap: break-word;
   word-break: break-word;
   max-width: 100%;
@@ -1136,7 +1128,6 @@ defineExpose({
     background: $primary-color;
     color: #fff;
     border-radius: 12px 4px 12px 12px;
-    box-shadow: 0 1px 3px rgba($primary-color, 0.25);
   }
 
   &.msg-image,
@@ -1157,79 +1148,78 @@ defineExpose({
 .link-containers {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 10px;
+  gap: $spacing-sm;
+  min-width: 0;
+}
+
+.text-content + .link-containers {
+  margin-top: $spacing-sm;
 }
 
 .link-card {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 16px;
-  background: rgba(37, 99, 235, 0.08);
-  border: 2px solid rgba(37, 99, 235, 0.2);
-  border-radius: 10px;
-  color: #2563EB;
+  align-items: flex-start;
+  gap: $spacing-sm;
+  min-width: 0;
+  padding: $spacing-xs 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  color: $primary-color;
   text-decoration: none;
-  font-size: 13px;
-  font-weight: 500;
-  transition: all 0.2s ease;
+  font-size: $font-size-sm;
+  font-weight: $font-weight-medium;
+  transition: color $transition-fast;
   cursor: pointer;
+
+  &:hover {
+    color: $primary-hover;
+  }
+
+  &:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: $spacing-xs;
+  }
+
+  &:hover .link-text,
+  &:focus-visible .link-text {
+    text-decoration-thickness: 2px;
+  }
+
+  &:hover .link-arrow,
+  &:focus-visible .link-arrow {
+    opacity: 1;
+  }
 }
 
-.link-card:hover {
-  background: rgba(37, 99, 235, 0.15);
-  border-color: rgba(37, 99, 235, 0.4);
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.2);
-}
-
-.link-icon {
-  width: 18px;
-  height: 18px;
+.link-icon,
+.link-arrow {
+  width: $icon-inline;
+  height: $icon-inline;
+  margin-top: $spacing-xs;
   flex-shrink: 0;
 }
 
 .link-text {
   flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
 }
 
 .link-arrow {
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
   opacity: 0.7;
+  transition: opacity $transition-fast;
 }
 
-.link-card:hover .link-arrow {
-  opacity: 1;
-  transform: translate(2px, -2px);
-}
-
-// 自己的消息
-.link-card-own {
-  background: rgba(255, 255, 255, 0.2);
-  border-color: rgba(255, 255, 255, 0.4);
-  color: white;
-}
-
+// 自己的消息：浅色、深色模式均在蓝色气泡上使用白字
+.link-card-own,
 .link-card-own:hover {
-  background: rgba(255, 255, 255, 0.3);
-  border-color: rgba(255, 255, 255, 0.6);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
-}
-
-.link-card-own .link-icon,
-.link-card-own .link-arrow {
-  color: white;
-}
-
-.link-card-own .link-text {
-  color: rgba(255, 255, 255, 0.95);
-  font-weight: 600;
+  color: #fff;
 }
 
 .msg-edited {
@@ -1277,45 +1267,16 @@ html.dark-mode {
   }
 }
 
-// 深色模式 - 链接卡片
-html.dark-mode {
-  .link-card {
-    background: rgba(96, 165, 250, 0.12);
-    border-color: rgba(96, 165, 250, 0.3);
-    color: #60A5FA;
+// 深色模式 - 链接
+.dark-mode .link-card {
+  color: $primary-lighter;
+
+  &:hover {
+    color: $text-primary-dark;
   }
-  
-  .link-card:hover {
-    background: rgba(96, 165, 250, 0.2);
-    border-color: rgba(96, 165, 250, 0.5);
-    box-shadow: 0 4px 12px rgba(96, 165, 250, 0.3);
-  }
-  
-  .link-icon,
-  .link-arrow {
-    color: #60A5FA;
-  }
-  
-  .link-card-own {
-    background: rgba(255, 255, 255, 0.18);
-    border-color: rgba(255, 255, 255, 0.45);
-  }
-  
-  .link-card-own:hover {
-    background: rgba(255, 255, 255, 0.28);
-    border-color: rgba(255, 255, 255, 0.65);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-  }
-  
-  .link-card-own .link-icon,
-  .link-card-own .link-arrow {
-    color: rgba(255, 255, 255, 0.95);
-  }
-  
-  .link-card-own .link-text {
-    color: rgba(255, 255, 255, 0.98);
-    font-weight: 600;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+
+  &.link-card-own {
+    color: #fff;
   }
 }
 
@@ -1740,85 +1701,47 @@ html.dark-mode {
 
 .reply-quote {
   display: flex;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  margin-top: 8px;
+  padding: $spacing-xs $spacing-sm;
+  margin-top: $spacing-sm;
+  background: transparent;
+  border-left: 2px solid $border-hairline;
+  color: $text-secondary;
   cursor: pointer;
-  transition: background 0.2s ease;
-}
-
-.reply-quote-other {
-  background: linear-gradient(135deg, rgba(37, 99, 235, 0.08) 0%, rgba(37, 99, 235, 0.04) 100%);
-  border: 1px solid rgba(37, 99, 235, 0.15);
-  backdrop-filter: blur(8px);
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.08);
+  transition: color $transition-fast, border-color $transition-fast;
 
   &:hover {
-    background: linear-gradient(135deg, rgba(37, 99, 235, 0.12) 0%, rgba(37, 99, 235, 0.08) 100%);
-    border-color: rgba(37, 99, 235, 0.25);
-    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.12);
+    border-left-color: $text-tertiary;
+    color: $text-primary;
   }
 }
 
 .reply-quote-own {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.25) 0%, rgba(255, 255, 255, 0.15) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  backdrop-filter: blur(8px);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  border-left-color: rgba($text-primary-dark, 0.5);
+  color: #fff;
 
   &:hover {
-    background: linear-gradient(135deg, rgba(255, 255, 255, 0.35) 0%, rgba(255, 255, 255, 0.25) 100%);
-    border-color: rgba(255, 255, 255, 0.45);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    border-left-color: $text-primary-dark;
+    color: #fff;
   }
-
-  .reply-quote-line {
-    background: linear-gradient(180deg, rgba(255, 255, 255, 1) 0%, rgba(255, 255, 255, 0.9) 100%);
-    box-shadow: 0 0 8px rgba(255, 255, 255, 0.5);
-  }
-
-  .reply-quote-nickname {
-    color: rgba(255, 255, 255, 1);
-    font-weight: 700;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
-  }
-
-  .reply-quote-text {
-    color: rgba(255, 255, 255, 0.95);
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-  }
-}
-
-.reply-quote-line {
-  width: 3px;
-  min-height: 24px;
-  border-radius: 2px;
-  background: linear-gradient(180deg, #2563EB 0%, #3B82F6 100%);
-  box-shadow: 0 0 8px rgba(37, 99, 235, 0.4);
-  flex-shrink: 0;
 }
 
 .reply-quote-content {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: $spacing-sm;
   flex: 1;
   min-width: 0;
   overflow: hidden;
 }
 
 .reply-quote-nickname {
-  font-size: 12px;
-  font-weight: 700;
-  color: $primary-color;
+  font-size: $font-size-xs;
+  font-weight: $font-weight-medium;
   flex-shrink: 0;
-  text-shadow: 0 1px 2px rgba(37, 99, 235, 0.1);
 }
 
 .reply-quote-text {
-  font-size: 12px;
-  color: $text-secondary;
+  font-size: $font-size-xs;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1900,11 +1823,6 @@ html.dark-mode {
 
 // 深色模式
 .dark-mode {
-  .system-badge {
-    background: rgba($text-tertiary-dark, 0.15);
-    color: $text-tertiary-dark;
-  }
-
   .msg-bubble {
     background: $bg-color-elevated-dark;
     color: $text-primary-dark;
@@ -1977,64 +1895,15 @@ html.dark-mode {
   }
 }
 
-// 深色模式 - 引用（独立写在外面，确保生效）
+// 深色模式 - 他人引用；自己的引用沿用蓝色气泡上的白字
 .dark-mode .reply-quote-other {
-  background: linear-gradient(135deg, rgba(59, 130, 246, 0.12) 0%, rgba(59, 130, 246, 0.08) 100%);
-  border: 1px solid rgba(59, 130, 246, 0.2);
-  backdrop-filter: blur(10px);
-  box-shadow: 0 2px 12px rgba(59, 130, 246, 0.15);
+  border-left-color: $border-hairline-dark;
+  color: $text-secondary-dark;
 
   &:hover {
-    background: linear-gradient(135deg, rgba(59, 130, 246, 0.18) 0%, rgba(59, 130, 246, 0.12) 100%);
-    border-color: rgba(59, 130, 246, 0.3);
-    box-shadow: 0 4px 16px rgba(59, 130, 246, 0.2);
+    border-left-color: $text-tertiary-dark;
+    color: $text-primary-dark;
   }
-}
-
-.dark-mode .reply-quote-other .reply-quote-nickname {
-  color: #60A5FA;
-  font-weight: 700;
-  text-shadow: none;
-}
-
-.dark-mode .reply-quote-other .reply-quote-text {
-  color: #CBD5E1;
-  text-shadow: none;
-}
-
-.dark-mode .reply-quote-line {
-  background: linear-gradient(180deg, #60A5FA 0%, #3B82F6 100%);
-  box-shadow: 0 0 10px rgba(96, 165, 250, 0.5);
-}
-
-// 深色模式 - 自己消息的引用
-.dark-mode .reply-quote-own {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.12) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  backdrop-filter: blur(10px);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.3);
-
-  &:hover {
-    background: linear-gradient(135deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.22) 100%);
-    border-color: rgba(255, 255, 255, 0.4);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-  }
-}
-
-.dark-mode .reply-quote-own .reply-quote-line {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0.85) 100%);
-  box-shadow: 0 0 10px rgba(255, 255, 255, 0.4);
-}
-
-.dark-mode .reply-quote-own .reply-quote-nickname {
-  color: rgba(255, 255, 255, 1);
-  font-weight: 700;
-  text-shadow: none;
-}
-
-.dark-mode .reply-quote-own .reply-quote-text {
-  color: rgba(255, 255, 255, 0.95);
-  text-shadow: none;
 }
 
 // 移动端

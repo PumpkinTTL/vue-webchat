@@ -76,8 +76,8 @@ const emit = defineEmits<{
   align-items: center;
   justify-content: space-between;
   gap: $spacing-sm;
-  padding: $spacing-md $spacing-md 12px;
-  border-bottom: 1px solid $border-light;
+  padding: $spacing-md;
+  border-bottom: 1px solid $border-hairline;
 }
 
 .panel-head__text {
@@ -87,14 +87,15 @@ const emit = defineEmits<{
     margin: 0;
     font-family: $font-family-heading;
     font-size: $font-size-xl;
-    font-weight: 600;
+    font-weight: $font-weight-semibold;
     color: $text-primary;
     line-height: 1.2;
   }
 
   p {
-    margin: 4px 0 0;
+    margin: $spacing-xs 0 0;
     font-size: $font-size-xs;
+    font-variant-numeric: tabular-nums;
     color: $text-tertiary;
   }
 }
@@ -102,7 +103,7 @@ const emit = defineEmits<{
 .panel-head__actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: $spacing-xs;
   flex-shrink: 0;
 }
 
@@ -111,12 +112,13 @@ const emit = defineEmits<{
   height: $control-height-md;
   display: grid;
   place-items: center;
-  border: 1px solid transparent;
-  border-radius: $border-radius-base;
-  background: $bg-color-page;
+  padding: 0;
+  border: none;
+  border-radius: $border-radius-sm;
+  background: transparent;
   color: $text-secondary;
   cursor: pointer;
-  transition: background-color $transition-fast, color $transition-fast, border-color $transition-fast;
+  transition: background-color $transition-fast;
 
   svg {
     width: $icon-control;
@@ -124,20 +126,11 @@ const emit = defineEmits<{
   }
 
   &:hover {
-    border-color: $border-base;
-    background: $bg-color-elevated;
-    color: $text-primary;
+    background: $surface-hover;
   }
 
   &--primary {
-    background: $primary-color;
-    color: #fff;
-
-    &:hover {
-      border-color: $primary-hover;
-      background: $primary-hover;
-      color: #fff;
-    }
+    color: $primary-color;
   }
 
   &:focus-visible {
@@ -158,7 +151,7 @@ const emit = defineEmits<{
 }
 
 .dark-mode .panel-head {
-  border-color: $border-light-dark;
+  border-color: $border-hairline-dark;
 
   h1 {
     color: $text-primary-dark;
@@ -170,23 +163,25 @@ const emit = defineEmits<{
 }
 
 .dark-mode .panel-action {
-  background: $bg-color-page-dark;
   color: $text-secondary-dark;
 
   &:hover {
-    border-color: $border-base-dark;
-    background: $bg-color-elevated-dark;
-    color: $text-primary-dark;
+    background: $surface-hover-dark;
   }
 
   &--primary {
-    background: $primary-color;
-    color: #fff;
+    color: $primary-light;
+  }
 
-    &:hover {
-      background: $primary-hover;
-      color: #fff;
-    }
+  &:focus-visible {
+    outline-color: $primary-light;
+  }
+}
+
+@media (max-width: 768px) {
+  .panel-action {
+    width: $control-height-touch;
+    height: $control-height-touch;
   }
 }
 </style>

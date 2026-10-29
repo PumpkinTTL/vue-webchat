@@ -54,6 +54,13 @@ $border-base-dark: #334155;       // slate-700
 $border-light-dark: #1E293B;      // slate-800
 $border-lighter-dark: #0F172A;    // slate-900
 
+$surface-hover: rgba($text-primary, 0.035);
+$surface-selected: rgba($text-primary, 0.06);
+$surface-hover-dark: rgba($text-primary-dark, 0.04);
+$surface-selected-dark: rgba($text-primary-dark, 0.07);
+$border-hairline: rgba($text-primary, 0.08);
+$border-hairline-dark: rgba($text-primary-dark, 0.1);
+
 // 深色模式气泡背景 (比背景稍亮)
 $bg-bubble-dark: #334155;         // slate-700
 

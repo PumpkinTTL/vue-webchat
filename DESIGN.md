@@ -9,6 +9,7 @@
 - 专业、克制、清晰。不做拟物，不做玻璃拟态堆叠。
 - 层级靠**颜色深浅**与**留白**建立，不靠字号打架、不靠阴影堆砌。
 - 单一强调色纪律：一个主色贯穿全局，其余一律灰阶。
+- 扁平优先：列表、工具按钮和链接不叠「底色 + 描边 + 投影」；层级先靠排版和间距。选中只用一层中性底，蓝色用于文字或图标，不把头像也染蓝。
 
 ## 2. 色板（`src/styles/variables.scss`）
 
@@ -17,7 +18,7 @@
 |---|---|---|
 | `$primary-color` | `#2563EB` | 主操作、链接、选中态 |
 | `$primary-hover` | `#1E40AF` | 主操作悬停 |
-| `$primary-light` | `#3B82F6` | 渐变、次级强调 |
+| `$primary-light` | `#3B82F6` | 深色模式强调、交互反馈 |
 
 ### 功能色
 | 变量 | 值 | 用途 |
@@ -41,6 +42,11 @@
 | 次级底 | `$bg-color-page #F1F3F5` | `$bg-color-page-dark #1E293B` |
 | 卡片/弹层 | `$bg-color-elevated #FFFFFF` | `$bg-color-elevated-dark #1E293B` |
 | 描边 | `$border-base #E2E8F0` | `$border-base-dark #334155` |
+| 悬停底 | `$surface-hover` 主文字色 3.5% | `$surface-hover-dark` 主文字色 4% |
+| 选中底 | `$surface-selected` 主文字色 6% | `$surface-selected-dark` 主文字色 7% |
+| 细分隔线 | `$border-hairline` 主文字色 8% | `$border-hairline-dark` 主文字色 10% |
+
+交互底只能用于悬停/选中，不作为每个按钮的常态色块；这些透明度仅用于实色页面内的交互，弹层本体仍使用实色 elevated 背景。
 
 ## 3. 字体
 
@@ -80,7 +86,7 @@
 
 ## 6. 阴影与层级
 
-`$box-shadow-sm` 微浮起 / `$box-shadow-base` 卡片 / `$box-shadow-lg` 浮层 / `$box-shadow-xl` 弹窗
+页面内的列表、消息气泡、链接、引用和工具按钮不使用阴影或背景模糊。只允许真实浮层使用阴影：小菜单用 `$box-shadow-base`，对话框用 `$box-shadow-lg`；既有 `$box-shadow-sm / xl` 保留供尚未迁移的组件使用，不在本轮扩大到通话界面。
 
 z-index 一律引用变量，不写字面量：
 `$z-index-modal-backdrop 1040` / `$z-index-modal 1050` / `$z-index-popover 1060` / `$z-index-tooltip 1070`
@@ -105,12 +111,18 @@ z-index 一律引用变量，不写字面量：
 组件内禁止再写这些字面量；没有合适档位时先补 token，再使用。
 
 ### 按钮
-- 圆形图标按钮：`54px` 直径（窄屏 `48px`），内部 SVG 图标 `24px`
-- 主操作：`$primary-color` 填充，白字
-- 成功/接听：`$success-color`
-- 破坏性（挂断/拒接/删除）：`$danger-color`
-- 中性操作：`$bg-color-page` 底 + `$border-base` 描边 + `$text-secondary` 图标
-- 激活态：`$primary-color` 填充 + 白字
+- 工具按钮：桌面 `$control-height-md`，移动 `$control-height-touch` 触控目标；图标 `$icon-control`，圆角 `$border-radius-sm`，透明底无描边，悬停用 `$surface-hover`。
+- 主操作（发送、表单确认）：`$primary-color` 填充，白字；同级的刷新/创建/加入房间全部为透明图标按钮，不叠实心方块。
+- 成功/接听：`$success-color`；破坏性（挂断/拒接/删除）：`$danger-color`。
+- 通话圆形按钮仍保留现有 54px（窄屏 48px）与 24px 图标，不改变音频操作。
+- 键盘操作必须有可见 focus-visible 轮廓；不以 hover 上浮、缩放或投影表示可点击。
+- 移动端文本输入使用 `$font-size-lg`（16px）与 `$control-height-touch`（44px），避免 iOS Safari 聚焦时自动放大；不靠压缩字号挤入工具按钮。
+
+### 列表、链接与录音
+- 房间行最小 `$list-row-height`，头像 `$avatar-size-md`；ID/描述均 `$font-size-xs`，ID 为 `tabular-nums` 裸文字。选中用中性底，不画蓝色外框；同名简介不重复显示。
+- 聊天背景使用纯色，不铺装饰纹理。消息链接沿用气泡布局，内部透明无边框；完整 URL 可折行，细下划线识别链接，保留外链安全确认。引用仅左边线分隔，不套毛玻璃卡片。
+- 录音反馈只保留一行计时、真实电平和上滑取消提示，不再悬浮第二张提示卡。按住说话为中性底，录音/取消靠文字与边线区分，红色仅用于取消和录音指示点。
+- 附件菜单保留全部入口，图标为中性线形；危险/恢复操作用功能色，不为不同文件类型绘制彩色渐变。
 
 ### 弹窗 / 弹层
 - 圆角 `$border-radius-xl`，底色 `$bg-color-elevated`，描边 `1px $border-base`
@@ -129,7 +141,7 @@ z-index 一律引用变量，不写字面量：
 
 ## 9. 深色模式
 
-所有组件必须有 `:global(.dark-mode)` 覆盖块，逐项替换：
+所有组件必须有 `.dark-mode .组件类` 覆盖块，逐项替换：
 - 文字 → `*-dark` 系列
 - 背景 → `$bg-color-elevated-dark` / `$bg-color-page-dark`
 - 描边 → `$border-base-dark`
@@ -159,7 +171,7 @@ z-index 一律引用变量，不写字面量：
 - **≤ 768px**：底部 Tab（58px + `safe-area-inset-bottom`）。
   - 消息列表是一级页；进入房间后聊天为二级页，隐藏 Tab，聊天头部显示返回。
   - 输入区自行处理底部安全区；Tab 不悬浮盖住输入框。
-- Tab 项最小 44px 触控，图标 22px，标签 11px；激活态使用主色 + 3px 指示条。
+- Tab 项最小 44px 触控，图标 22px，标签 12px；激活态使用主色图标/文字，不再叠顶部指示条或选中底色。
 - 同一份 `activeTab` 状态跨端共用；页面内不再出现第二套导航（原 Sidebar 已退役）。
 - Tab / Rail 参与 flex 布局，不覆盖内容；通话全屏（1050）和 Toast（1070）仍在壳层之上。
 - 列表页只允许一个滚动容器；聊天页只允许消息列表滚动，输入区固定。
@@ -171,3 +183,4 @@ z-index 一律引用变量，不写字面量：
 - 2026-10-28 尺寸 token：补齐控件 / 图标 / 头像 / App 壳 / 列表行 / 开关档位，并统一新导航与聊天控件的尺寸；修复深色模式下返回按钮、Tab/Rail 激活指示等遗漏。
 - 2026-10-28 深色修复：全量替换 72 处 `:global(.dark-mode)` 选择器为 `.dark-mode .foo`，修复构建后目标类丢失导致的深色样式失效/泄漏；刷新恢复 Tab 与聊天页状态，不再强行进房间。
 - 2026-10-28 导航收敛：撤掉「成员」一级 Tab，只保留「消息 / 我的」；成员列表后续从房间详情进入（当前不做）。
+- 2026-10-29 扁平化：新增双主题中性 hover/selected/hairline token；首页去蓝框与叠底，ID回归辅助文字；工具按钮透明、链接和引用去嵌套卡片/模糊/投影，录音提示合并，附件类型图标去彩色渐变；删除列表装饰动画和对应冗余样式。音频/WebRTC及上传业务保持不变。

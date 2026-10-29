@@ -46,7 +46,7 @@ const emit = defineEmits<{
   flex-shrink: 0;
   display: flex;
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  border-top: 1px solid $border-base;
+  border-top: 1px solid $border-hairline;
   background: $bg-color-elevated;
 }
 
@@ -54,30 +54,17 @@ const emit = defineEmits<{
   position: relative;
   flex: 1;
   min-height: $app-tabbar-height;
-  padding: 6px 0;
+  padding: $spacing-sm 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: $spacing-xs;
   border: none;
   background: transparent;
   color: $text-tertiary;
   cursor: pointer;
   transition: color $transition-fast;
-
-  &::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 50%;
-    width: 24px;
-    height: 3px;
-    border-radius: 0 0 3px 3px;
-    background: transparent;
-    transform: translateX(-50%);
-    transition: background-color $transition-fast;
-  }
 
   svg {
     width: $icon-nav;
@@ -86,10 +73,6 @@ const emit = defineEmits<{
 
   &.is-active {
     color: $primary-color;
-
-    &::before {
-      background: $primary-color;
-    }
   }
 
   &:focus-visible {
@@ -100,28 +83,28 @@ const emit = defineEmits<{
 
 .app-tabbar__label {
   font-size: $font-size-xs;
-  font-weight: 500;
+  font-weight: $font-weight-medium;
   line-height: 1;
 }
 
 .app-tabbar__badge {
   position: absolute;
-  top: 3px;
-  left: calc(50% + 7px);
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
+  top: $spacing-xs;
+  left: calc(50% + $spacing-sm);
+  min-width: $icon-inline;
+  height: $icon-inline;
+  padding: 0 $spacing-xs;
+  border-radius: $border-radius-round;
   background: $danger-color;
   color: #fff;
   font-size: $font-size-2xs;
-  line-height: 16px;
+  line-height: $icon-inline;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
 .dark-mode .app-tabbar {
-  border-color: $border-base-dark;
+  border-color: $border-hairline-dark;
   background: $bg-color-elevated-dark;
 }
 
@@ -130,10 +113,10 @@ const emit = defineEmits<{
 
   &.is-active {
     color: $primary-light;
+  }
 
-    &::before {
-      background: $primary-light;
-    }
+  &:focus-visible {
+    outline-color: $primary-light;
   }
 }
 </style>

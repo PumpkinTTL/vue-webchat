@@ -1,16 +1,12 @@
 <template>
   <div class="input-section">
-    <!-- 录音实时反馈：计时 + 麦克风电平 -->
-    <div v-if="isRecording" class="recording-bar">
+    <div v-if="isRecording" class="recording-bar" :class="{ 'is-cancelling': cancelArmed }">
       <span class="rec-dot" />
       <span class="rec-time">{{ formatDuration(recordingSeconds) }}</span>
       <span class="rec-wave" aria-hidden="true">
         <i v-for="i in 16" :key="i" :style="{ transform: `scaleY(${waveScale(i)})` }" />
       </span>
-      <span class="rec-hint">{{ !recordingReady ? '正在打开麦克风…' : cancelArmed ? '松开取消发送' : '松开发送，上滑取消' }}</span>
-    </div>
-    <div v-if="isRecording" class="record-cancel" :class="{ 'is-armed': cancelArmed }" role="status">
-      {{ cancelArmed ? '松开取消发送' : '↖ 上滑取消发送' }}
+      <span class="rec-hint" role="status">{{ !recordingReady ? '正在打开麦克风…' : cancelArmed ? '松开取消发送' : '上滑取消' }}</span>
     </div>
 
     <!-- 图片预览 -->
@@ -215,7 +211,7 @@
             <div class="section-title">文件</div>
             <div class="menu-grid">
               <button class="menu-item" @click="selectImage">
-                <div class="menu-icon menu-icon-image">
+                <div class="menu-icon">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <rect x="3" y="3" width="18" height="18" rx="2" ry="2" stroke-width="2"/>
                     <circle cx="8.5" cy="8.5" r="1.5" stroke-width="2"/>
@@ -226,7 +222,7 @@
               </button>
 
               <button class="menu-item" @click="selectVideo">
-                <div class="menu-icon menu-icon-video">
+                <div class="menu-icon">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M23 7l-7 5 7 5V7zM14 5H3a2 2 0 00-2 2v10a2 2 0 002 2h11a2 2 0 002-2V7a2 2 0 00-2-2z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                   </svg>
@@ -235,7 +231,7 @@
               </button>
 
               <button class="menu-item" @click="selectFile">
-                <div class="menu-icon menu-icon-file">
+                <div class="menu-icon">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M13 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V9z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                     <path d="M13 2v7h7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -245,7 +241,7 @@
               </button>
 
               <button class="menu-item" @click="selectAudio">
-                <div class="menu-icon menu-icon-audio">
+                <div class="menu-icon">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M9 18V5l12-2v13" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                     <circle cx="6" cy="18" r="3" stroke-width="2"/>
@@ -261,8 +257,8 @@
           <div class="menu-section">
             <div class="section-title">工具</div>
             <div class="menu-grid">
-              <button class="menu-item history-item" @click="handleOpenHistory">
-                <div class="menu-icon menu-icon-history">
+              <button class="menu-item" @click="handleOpenHistory">
+                <div class="menu-icon">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M3 3v5h5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                     <path d="M3.05 13A9 9 0 106 5.3L3 8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -273,7 +269,7 @@
               </button>
 
               <button class="menu-item" @click="$emit('voice-call')">
-                <div class="menu-icon menu-icon-call">
+                <div class="menu-icon">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                   </svg>
@@ -284,7 +280,7 @@
           </div>
 
           <!-- 管理员功能区域 -->
-          <div v-if="isAdmin && currentRoom" class="menu-section admin-section">
+          <div v-if="isAdmin && currentRoom" class="menu-section">
             <div class="section-title">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
@@ -292,7 +288,7 @@
               管理功能
             </div>
             <div class="menu-grid">
-              <button class="menu-item admin-item" @click="handleToggleLock">
+              <button class="menu-item" @click="handleToggleLock">
                 <div class="menu-icon menu-icon-lock" :class="{ 'is-locked': currentRoom.lock === 1 }">
                   <svg v-if="currentRoom.lock === 1" viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <rect x="3" y="11" width="18" height="11" rx="2" ry="2" stroke-width="2"/>
@@ -306,8 +302,8 @@
                 <span class="menu-label">{{ currentRoom.lock === 1 ? '解锁' : '锁定' }}</span>
               </button>
 
-              <button class="menu-item admin-item" @click="handleClearSoft">
-                <div class="menu-icon menu-icon-clear">
+              <button class="menu-item" @click="handleClearSoft">
+                <div class="menu-icon">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                   </svg>
@@ -315,7 +311,7 @@
                 <span class="menu-label">软删除</span>
               </button>
 
-              <button class="menu-item admin-item danger-item" @click="handleClearHard">
+              <button class="menu-item danger-item" @click="handleClearHard">
                 <div class="menu-icon menu-icon-danger">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2M10 11v6M14 11v6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -324,7 +320,7 @@
                 <span class="menu-label">物理删除</span>
               </button>
 
-              <button class="menu-item admin-item" @click="handleRestore" :disabled="deletedCount === 0">
+              <button class="menu-item" @click="handleRestore" :disabled="deletedCount === 0">
                 <div class="menu-icon menu-icon-restore">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M3 12a9 9 0 019-9 9.75 9.75 0 016.74 2.74L21 8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -840,6 +836,7 @@ defineExpose({
 </script>
 
 <style lang="scss" scoped>
+@use 'sass:list';
 // 变量已通过 vite.config.ts 全局导入
 
 .input-section {
@@ -849,60 +846,39 @@ defineExpose({
   gap: 0;
 }
 
-// ==================== 图片预览 ====================
+// ==================== 附件预览 ====================
 .upload-preview {
-  padding: 12px;
-  margin-bottom: 8px;
-  background: $bg-color-elevated;
-  border-radius: $border-radius-base;
-  border: 1px solid $border-base;
+  padding: $spacing-sm 0;
+  margin-bottom: $spacing-sm;
+  background: transparent;
 }
 
 .preview-card {
   display: flex;
   align-items: center;
-  gap: 12px;
-  position: relative;
+  gap: $spacing-sm + $spacing-xs;
 
   img {
-    width: 60px;
-    height: 60px;
+    width: $avatar-size-lg;
+    height: $avatar-size-lg;
     object-fit: cover;
     border-radius: $border-radius-sm;
     flex-shrink: 0;
   }
 
-  .video-preview-icon {
-    width: 60px;
-    height: 60px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: linear-gradient(135deg, $info-color, darken($info-color, 10%));
-    border-radius: $border-radius-sm;
-    flex-shrink: 0;
-
-    svg {
-      width: 28px;
-      height: 28px;
-      color: white;
-    }
-  }
-
+  .video-preview-icon,
   .audio-preview-icon {
-    width: 60px;
-    height: 60px;
+    width: $avatar-size-lg;
+    height: $avatar-size-lg;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(135deg, #8b5cf6, #7c3aed);
-    border-radius: $border-radius-sm;
+    color: $text-tertiary;
     flex-shrink: 0;
 
     svg {
-      width: 28px;
-      height: 28px;
-      color: white;
+      width: $icon-control;
+      height: $icon-control;
     }
   }
 
@@ -911,75 +887,78 @@ defineExpose({
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: $spacing-xs;
 
     .fname {
-      font-size: 13px;
-      font-weight: 500;
+      font-size: $font-size-sm;
+      font-weight: $font-weight-medium;
       color: $text-primary;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
-    .fsize {
-      font-size: 11px;
+    .fsize,
+    .video-meta {
+      font-size: $font-size-xs;
       color: $text-tertiary;
+      font-variant-numeric: tabular-nums;
     }
 
     .video-meta {
       display: flex;
       align-items: center;
-      gap: 8px;
-      font-size: 11px;
-
-      .fsize {
-        color: $text-tertiary;
-      }
-
-      .video-duration {
-        color: $info-color;
-        font-weight: 600;
-      }
+      gap: $spacing-sm;
+      flex-wrap: wrap;
     }
   }
 
   .remove-btn {
-    width: 28px;
-    height: 28px;
+    width: $control-height-sm;
+    height: $control-height-sm;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba($danger-color, 0.1);
-    color: $danger-color;
+    padding: 0;
+    background: transparent;
+    color: $text-tertiary;
     border: none;
     border-radius: $border-radius-sm;
     cursor: pointer;
     flex-shrink: 0;
+    transition: background-color $transition-fast, color $transition-fast;
 
     svg {
-      width: 16px;
-      height: 16px;
+      width: $icon-inline;
+      height: $icon-inline;
     }
 
     &:hover {
-      background: rgba($danger-color, 0.2);
+      background: $surface-hover;
+      color: $text-secondary;
     }
   }
 }
 
-.dark-mode .upload-preview {
-  background: $bg-color-elevated-dark;
-  border-color: $border-base-dark;
-}
-
 .dark-mode .preview-card {
+  .video-preview-icon,
+  .audio-preview-icon,
+  .remove-btn {
+    color: $text-tertiary-dark;
+  }
+
+  .remove-btn:hover {
+    background: $surface-hover-dark;
+    color: $text-secondary-dark;
+  }
+
   .file-info {
     .fname {
       color: $text-primary-dark;
     }
 
-    .fsize {
+    .fsize,
+    .video-meta {
       color: $text-tertiary-dark;
     }
   }
@@ -988,13 +967,13 @@ defineExpose({
 // 预览动画
 .preview-slide-enter-active,
 .preview-slide-leave-active {
-  transition: all 0.2s ease;
+  transition: opacity $transition-base, transform $transition-base;
 }
 
 .preview-slide-enter-from,
 .preview-slide-leave-to {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateY($spacing-sm);
 }
 
 // ==================== 引用预览条 ====================
@@ -1002,43 +981,42 @@ defineExpose({
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 14px;
-  margin-bottom: 8px;
-  background: rgba($primary-color, 0.06);
-  border-radius: $border-radius-base;
-  border-left: 3px solid $primary-color;
+  padding: $spacing-sm ($spacing-sm + $spacing-xs);
+  margin-bottom: $spacing-sm;
+  background: transparent;
+  border-left: 2px solid $border-hairline;
 }
 
 .reply-preview-content {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: $spacing-sm;
   flex: 1;
   min-width: 0;
 }
 
 .reply-icon {
-  width: 18px;
-  height: 18px;
-  color: $primary-color;
+  width: $icon-inline;
+  height: $icon-inline;
+  color: $text-tertiary;
   flex-shrink: 0;
 }
 
 .reply-preview-info {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: $spacing-xs;
   min-width: 0;
 }
 
 .reply-preview-nickname {
-  font-size: 12px;
-  font-weight: 600;
-  color: $primary-color;
+  font-size: $font-size-xs;
+  font-weight: $font-weight-semibold;
+  color: $text-primary;
 }
 
 .reply-preview-text {
-  font-size: 13px;
+  font-size: $font-size-sm;
   color: $text-secondary;
   white-space: nowrap;
   overflow: hidden;
@@ -1046,25 +1024,27 @@ defineExpose({
 }
 
 .reply-cancel-btn {
-  width: 28px;
-  height: 28px;
+  width: $control-height-sm;
+  height: $control-height-sm;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 0;
   background: transparent;
   border: none;
   border-radius: $border-radius-sm;
   color: $text-tertiary;
   cursor: pointer;
   flex-shrink: 0;
+  transition: background-color $transition-fast, color $transition-fast;
 
   svg {
-    width: 16px;
-    height: 16px;
+    width: $icon-inline;
+    height: $icon-inline;
   }
 
   &:hover {
-    background: rgba(0, 0, 0, 0.06);
+    background: $surface-hover;
     color: $text-secondary;
   }
 }
@@ -1072,13 +1052,13 @@ defineExpose({
 // 引用预览动画
 .reply-slide-enter-active,
 .reply-slide-leave-active {
-  transition: all 0.2s ease;
+  transition: opacity $transition-base, transform $transition-base;
 }
 
 .reply-slide-enter-from,
 .reply-slide-leave-to {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateY($spacing-sm);
 }
 
 .input-bar {
@@ -1091,6 +1071,7 @@ defineExpose({
 // ==================== 工具栏 ====================
 .input-toolbar {
   display: flex;
+  flex-shrink: 0;
   gap: $spacing-xs;
 }
 
@@ -1100,11 +1081,14 @@ defineExpose({
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
+  padding: 0;
   background: transparent;
   color: $text-tertiary;
-  border: 1px solid transparent;
-  border-radius: $border-radius-base;
+  border: none;
+  border-radius: $border-radius-sm;
   cursor: pointer;
+  transition: background-color $transition-fast, color $transition-fast;
 
   svg {
     width: $icon-control;
@@ -1112,13 +1096,8 @@ defineExpose({
   }
 
   &:hover:not(:disabled) {
-    background: rgba($primary-color, 0.1);
-    color: $primary-color;
-    border-color: rgba($primary-color, 0.2);
-  }
-
-  &:active:not(:disabled) {
-    transform: scale(0.95);
+    background: $surface-hover;
+    color: $text-secondary;
   }
 
   &:disabled {
@@ -1126,19 +1105,23 @@ defineExpose({
     cursor: not-allowed;
   }
 
-  &.voice-mode {
-    background: rgba($primary-color, 0.12);
+  &.voice-mode,
+  &.voice-mode:hover:not(:disabled) {
     color: $primary-color;
   }
 }
 
 // 深色模式 - 引用预览
 .dark-mode .reply-preview-bar {
-  background: rgba($primary-color, 0.1);
+  border-left-color: $border-hairline-dark;
+}
+
+.dark-mode .reply-icon {
+  color: $text-tertiary-dark;
 }
 
 .dark-mode .reply-preview-nickname {
-  color: #60a5fa;
+  color: $text-primary-dark;
 }
 
 .dark-mode .reply-preview-text {
@@ -1149,18 +1132,22 @@ defineExpose({
   color: $text-tertiary-dark;
 
   &:hover {
-    background: rgba(255, 255, 255, 0.08);
+    background: $surface-hover-dark;
     color: $text-secondary-dark;
   }
 }
 
 .dark-mode .tool-btn {
   color: $text-tertiary-dark;
-  
+
   &:hover:not(:disabled) {
-    background: rgba($primary-color, 0.15);
-    color: $primary-color;
-    border-color: rgba($primary-color, 0.3);
+    background: $surface-hover-dark;
+    color: $text-secondary-dark;
+  }
+
+  &.voice-mode,
+  &.voice-mode:hover:not(:disabled) {
+    color: $primary-light;
   }
 }
 
@@ -1172,16 +1159,18 @@ defineExpose({
 }
 
 .text-input {
+  box-sizing: border-box;
   width: 100%;
   height: $control-height-lg;
-  padding: 0 48px 0 $spacing-md;
+  padding: 0 $control-height-xl 0 $spacing-md;
   background: $bg-color;
   color: $text-primary;
-  border: 1px solid $border-base;
+  border: 1px solid $border-hairline;
   border-radius: $border-radius-base;
   font-family: $font-family-body;
   font-size: $font-size-base;
   outline: none;
+  transition: border-color $transition-fast;
 
   &::placeholder {
     color: $text-placeholder;
@@ -1189,7 +1178,6 @@ defineExpose({
 
   &:focus {
     border-color: $primary-color;
-    box-shadow: 0 0 0 3px rgba($primary-color, 0.1);
   }
 
   &:disabled {
@@ -1201,15 +1189,14 @@ defineExpose({
 .dark-mode .text-input {
   background: $bg-color-dark;
   color: $text-primary-dark;
-  border-color: $border-base-dark;
+  border-color: $border-hairline-dark;
 
   &::placeholder {
     color: $text-placeholder-dark;
   }
-  
+
   &:focus {
-    border-color: $primary-color;
-    box-shadow: 0 0 0 3px rgba($primary-color, 0.15);
+    border-color: $primary-light;
   }
 }
 
@@ -1218,16 +1205,18 @@ defineExpose({
   right: $spacing-xs;
   top: 50%;
   transform: translateY(-50%);
-  width: 32px;
-  height: 32px;
+  width: $control-height-sm;
+  height: $control-height-sm;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 0;
   background: transparent;
   color: $text-tertiary;
   border: none;
   border-radius: $border-radius-sm;
   cursor: pointer;
+  transition: background-color $transition-fast, color $transition-fast;
 
   svg {
     width: $icon-control;
@@ -1235,12 +1224,8 @@ defineExpose({
   }
 
   &:hover:not(:disabled) {
-    background: rgba($primary-color, 0.1);
-    color: $primary-color;
-  }
-
-  &:active:not(:disabled) {
-    transform: translateY(-50%) scale(0.95);
+    background: $surface-hover;
+    color: $text-secondary;
   }
 
   &:disabled {
@@ -1251,10 +1236,10 @@ defineExpose({
 
 .dark-mode .emoji-btn {
   color: $text-tertiary-dark;
-  
+
   &:hover:not(:disabled) {
-    background: rgba($primary-color, 0.15);
-    color: $primary-color;
+    background: $surface-hover-dark;
+    color: $text-secondary-dark;
   }
 }
 
@@ -1265,11 +1250,14 @@ defineExpose({
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
+  padding: 0;
   background: $primary-color;
-  color: white;
+  color: $bg-color-elevated;
   border: none;
-  border-radius: $border-radius-base;
+  border-radius: $border-radius-sm;
   cursor: pointer;
+  transition: background-color $transition-fast;
 
   svg {
     width: $icon-control;
@@ -1278,11 +1266,6 @@ defineExpose({
 
   &:hover:not(:disabled) {
     background: $primary-hover;
-    transform: translateY(-1px);
-  }
-
-  &:active:not(:disabled) {
-    transform: translateY(0);
   }
 
   &:disabled {
@@ -1305,16 +1288,18 @@ defineExpose({
   position: absolute;
   bottom: 100%;
   left: 0;
-  margin-bottom: 16px;
-  min-width: 320px;
-  max-width: 400px;
-  padding: 16px;
+  box-sizing: border-box;
+  margin-bottom: $spacing-md;
+  width: $app-side-width;
+  min-width: 0;
+  max-width: 100%;
+  padding: $spacing-md;
   background: $bg-color-elevated;
-  border: 1px solid $border-base;
-  border-radius: 16px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  border: 1px solid $border-hairline;
+  border-radius: $border-radius-lg;
+  box-shadow: $box-shadow-base;
   z-index: $z-index-dropdown;
-  --animate-duration: 0.2s;
+  --animate-duration: #{list.nth($transition-base, 1)};
 }
 
 // ==================== 表情面板 ====================
@@ -1323,29 +1308,29 @@ defineExpose({
   bottom: 100%;
   left: 0;
   right: 0;
-  margin-bottom: 16px;
+  margin-bottom: $spacing-md;
   z-index: $z-index-dropdown;
-  --animate-duration: 0.2s;
+  --animate-duration: #{list.nth($transition-base, 1)};
 }
 
 .dark-mode .attach-menu {
   background: $bg-color-elevated-dark;
-  border-color: $border-base-dark;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  border-color: $border-hairline-dark;
+  box-shadow: $box-shadow-base-dark;
 }
 
 // 菜单分区
 .menu-section {
   &:not(:last-child) {
-    margin-bottom: 16px;
-    padding-bottom: 16px;
-    border-bottom: 1px solid $border-base;
+    margin-bottom: $spacing-md;
+    padding-bottom: $spacing-md;
+    border-bottom: 1px solid $border-hairline;
   }
 }
 
 .dark-mode .menu-section {
   &:not(:last-child) {
-    border-bottom-color: $border-base-dark;
+    border-bottom-color: $border-hairline-dark;
   }
 }
 
@@ -1353,17 +1338,15 @@ defineExpose({
 .section-title {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
+  gap: $spacing-xs;
+  font-size: $font-size-xs;
+  font-weight: $font-weight-semibold;
   color: $text-tertiary;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  margin-bottom: 12px;
+  margin-bottom: $spacing-sm + $spacing-xs;
 
   svg {
-    width: 14px;
-    height: 14px;
+    width: $icon-inline;
+    height: $icon-inline;
   }
 }
 
@@ -1371,16 +1354,11 @@ defineExpose({
   color: $text-tertiary-dark;
 }
 
-// 管理员分区特殊样式
-.admin-section .section-title {
-  color: $warning-color;
-}
-
 // 菜单网格
 .menu-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: $spacing-sm;
 }
 
 // 菜单项
@@ -1388,29 +1366,17 @@ defineExpose({
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 12px 8px;
+  min-width: 0;
+  gap: $spacing-xs;
+  padding: $spacing-sm $spacing-xs;
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: 12px;
+  border: none;
+  border-radius: $border-radius-sm;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background-color $transition-fast;
 
   &:hover:not(:disabled) {
-    background: rgba($primary-color, 0.08);
-    border-color: rgba($primary-color, 0.2);
-
-    .menu-label {
-      color: $text-primary;
-    }
-
-    .menu-icon {
-      transform: translateY(-2px);
-    }
-  }
-
-  &:active:not(:disabled) {
-    transform: scale(0.95);
+    background: $surface-hover;
   }
 
   &:disabled {
@@ -1419,227 +1385,93 @@ defineExpose({
   }
 }
 
-.dark-mode .menu-item {
-  &:hover:not(:disabled) {
-    background: rgba($primary-color, 0.12);
-    border-color: rgba($primary-color, 0.3);
-
-    .menu-label {
-      color: $text-primary-dark;
-    }
-  }
-}
-
-// 管理员菜单项
-.admin-item {
-  &:hover:not(:disabled) {
-    background: rgba($warning-color, 0.08);
-    border-color: rgba($warning-color, 0.2);
-  }
-
-  &.danger-item:hover:not(:disabled) {
-    background: rgba($danger-color, 0.08);
-    border-color: rgba($danger-color, 0.2);
-
-    .menu-icon {
-      background: linear-gradient(135deg, $danger-color, darken($danger-color, 10%));
-    }
-  }
-}
-
-.dark-mode .admin-item {
-  &:hover:not(:disabled) {
-    background: rgba($warning-color, 0.12);
-    border-color: rgba($warning-color, 0.3);
-  }
-
-  &.danger-item:hover:not(:disabled) {
-    background: rgba($danger-color, 0.12);
-    border-color: rgba($danger-color, 0.3);
-  }
+.dark-mode .menu-item:hover:not(:disabled) {
+  background: $surface-hover-dark;
 }
 
 // 菜单图标
 .menu-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
+  width: $control-height-lg;
+  height: $control-height-lg;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.2s ease;
+  color: $text-tertiary;
 
   svg {
-    width: 24px;
-    height: 24px;
-    color: white;
+    width: $icon-control;
+    height: $icon-control;
   }
+}
 
-  // 文件类型图标
-  &.menu-icon-image {
-    background: linear-gradient(135deg, #10b981, #059669);
-  }
+.dark-mode .menu-icon {
+  color: $text-tertiary-dark;
+}
 
-  &.menu-icon-video {
-    background: linear-gradient(135deg, #3b82f6, #2563eb);
-  }
+.menu-icon.menu-icon-lock.is-locked,
+.menu-icon.menu-icon-danger {
+  color: $danger-color;
+}
 
-  &.menu-icon-file {
-    background: linear-gradient(135deg, #f59e0b, #d97706);
-  }
-
-  &.menu-icon-audio {
-    background: linear-gradient(135deg, #8b5cf6, #7c3aed);
-  }
-
-  &.menu-icon-history {
-    background: linear-gradient(135deg, #06b6d4, #0891b2);
-  }
-
-  &.menu-icon-call {
-    background: linear-gradient(135deg, #10b981, #059669);
-  }
-
-  // 管理功能图标
-  &.menu-icon-lock {
-    background: linear-gradient(135deg, #8b5cf6, #7c3aed);
-
-    &.is-locked {
-      background: linear-gradient(135deg, #ef4444, #dc2626);
-    }
-  }
-
-  &.menu-icon-clear {
-    background: linear-gradient(135deg, #6366f1, #4f46e5);
-  }
-
-  &.menu-icon-danger {
-    background: linear-gradient(135deg, #ef4444, #dc2626);
-  }
-
-  &.menu-icon-restore {
-    background: linear-gradient(135deg, #14b8a6, #0d9488);
-  }
+.menu-icon.menu-icon-restore {
+  color: $success-color;
 }
 
 // 菜单标签
 .menu-label {
-  font-size: 12px;
-  font-weight: 500;
+  max-width: 100%;
+  font-size: $font-size-xs;
+  font-weight: $font-weight-medium;
+  font-variant-numeric: tabular-nums;
   color: $text-secondary;
-  white-space: nowrap;
-  transition: color 0.2s ease;
+  overflow-wrap: anywhere;
 }
 
 .dark-mode .menu-label {
   color: $text-secondary-dark;
 }
 
+.danger-item .menu-label {
+  color: $danger-color;
+}
+
 // ==================== 移动端适配 ====================
 @media (max-width: 768px) {
   .input-bar {
-    gap: 10px;
+    gap: $spacing-sm;
   }
 
-  .input-toolbar {
-    gap: 6px;
-  }
-
-  .tool-btn {
-    width: $control-height-md;
-    height: $control-height-md;
-
-    svg {
-      width: $icon-control;
-      height: $icon-control;
-    }
+  .tool-btn,
+  .emoji-btn,
+  .send-btn,
+  .preview-card .remove-btn,
+  .reply-cancel-btn {
+    width: $control-height-touch;
+    height: $control-height-touch;
   }
 
   .text-input {
-    height: $control-height-lg;
-    padding: 0 46px 0 12px;
-    font-size: $font-size-sm;
+    height: $control-height-touch;
+    padding-left: $spacing-sm + $spacing-xs;
+    font-size: $font-size-lg;
   }
 
   .emoji-btn {
-    width: $control-height-sm;
-    height: $control-height-sm;
-    right: 8px;
-
-    svg {
-      width: $icon-control;
-      height: $icon-control;
-    }
-  }
-
-  .send-btn {
-    width: $control-height-lg;
-    height: $control-height-lg;
-
-    svg {
-      width: $icon-control;
-      height: $icon-control;
-    }
+    right: 0;
   }
 
   .attach-menu {
-    left: 0;
-    right: 0;
-    min-width: auto;
-    max-width: none;
-    padding: 12px;
-  }
-
-  .menu-section {
-    &:not(:last-child) {
-      margin-bottom: 12px;
-      padding-bottom: 12px;
-    }
-  }
-
-  .section-title {
-    font-size: 11px;
-    margin-bottom: 10px;
-
-    svg {
-      width: 12px;
-      height: 12px;
-    }
-  }
-
-  .menu-grid {
-    grid-template-columns: repeat(4, 1fr);
-    gap: 8px;
-  }
-
-  .menu-item {
-    padding: 10px 6px;
-    gap: 6px;
-  }
-
-  .menu-icon {
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
-
-    svg {
-      width: 20px;
-      height: 20px;
-    }
-  }
-
-  .menu-label {
-    font-size: 11px;
+    width: 100%;
+    padding: $spacing-sm + $spacing-xs;
   }
 }
 
-// ==================== 录音实时反馈 ====================
 .voice-input {
   width: 100%;
   min-height: $control-height-xl;
-  border: 1px solid $border-base;
-  border-radius: $border-radius-base;
-  background: $bg-color-page;
+  border: 1px solid transparent;
+  border-radius: $border-radius-sm;
+  background: $surface-hover;
   color: $text-primary;
   font: inherit;
   font-size: $font-size-sm;
@@ -1649,62 +1481,35 @@ defineExpose({
   -webkit-user-select: none;
   -webkit-touch-callout: none;
   cursor: pointer;
-  &.is-recording { background: rgba($primary-color, 0.12); color: $primary-color; }
-  &.is-cancelling { background: rgba($danger-color, 0.12); color: $danger-color; }
-}
 
-.record-cancel {
-  position: absolute;
-  bottom: calc(100% + #{$spacing-sm});
-  left: $spacing-md;
-  z-index: $z-index-popover;
-  padding: $spacing-md;
-  border: 1px solid $border-base;
-  border-radius: $border-radius-base;
-  background: $bg-color-elevated;
-  box-shadow: $box-shadow-sm;
-  color: $text-secondary;
-  font-size: $font-size-sm;
-  pointer-events: none;
-  &.is-armed { color: $danger-color; border-color: $danger-color; }
-}
-.dark-mode .voice-input {
-  background: $bg-color-page-dark;
-  border-color: $border-base-dark;
-  color: $text-primary-dark;
-  &.is-recording { background: rgba($primary-color, 0.2); color: $primary-light; }
-  &.is-cancelling { background: rgba($danger-color, 0.2); color: $danger-color; }
-}
-.dark-mode .record-cancel {
-  background: $bg-color-elevated-dark;
-  border-color: $border-base-dark;
-  color: $text-secondary-dark;
-  &.is-armed { color: $danger-color; border-color: $danger-color; }
+  &.is-recording { border-color: $primary-color; color: $primary-color; }
+  &.is-cancelling { border-color: $danger-color; color: $danger-color; }
+  &:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 
 .recording-bar {
   display: flex;
   align-items: center;
   gap: $spacing-sm;
-  padding: $spacing-sm $spacing-md;
+  min-height: $control-height-md;
+  padding: $spacing-xs $spacing-sm;
   margin-bottom: $spacing-sm;
-  border: 1px solid rgba($danger-color, 0.28);
-  border-radius: $border-radius-base;
-  background: rgba($danger-color, 0.06);
+  color: $text-tertiary;
+
+  &.is-cancelling { color: $danger-color; }
 }
 
 .rec-dot {
-  width: 8px;
-  height: 8px;
+  width: $spacing-xs;
+  height: $spacing-xs;
   flex-shrink: 0;
-  border-radius: 50%;
+  border-radius: $border-radius-round;
   background: $danger-color;
-  animation: rec-dot-pulse 1.2s ease-in-out infinite;
 }
 
 .rec-time {
   flex-shrink: 0;
-  min-width: 38px;
+  min-width: $control-height-md;
   font-size: $font-size-xs;
   color: $text-primary;
   font-variant-numeric: tabular-nums;
@@ -1712,18 +1517,19 @@ defineExpose({
 
 .rec-wave {
   flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 2px;
-  height: 20px;
+  justify-content: center;
+  gap: $spacing-xs;
+  height: $icon-control;
   overflow: hidden;
 
   i {
-    flex: 1;
+    flex: 0 1 $spacing-xs;
     height: 100%;
-    border-radius: 2px;
-    background: $danger-color;
-    opacity: 0.55;
+    border-radius: $border-radius-round;
+    background: currentColor;
     transform: scaleY(0.12);
     transform-origin: center;
     transition: transform 90ms linear;
@@ -1733,31 +1539,31 @@ defineExpose({
 .rec-hint {
   flex-shrink: 0;
   font-size: $font-size-xs;
-  color: $text-tertiary;
 }
 
-@keyframes rec-dot-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.3;
-  }
+.dark-mode .voice-input {
+  background: $surface-hover-dark;
+  color: $text-primary-dark;
+
+  &.is-recording { border-color: $primary-light; color: $primary-light; }
+  &.is-cancelling { border-color: $danger-color; color: $danger-color; }
 }
 
-.dark-mode {
-  .recording-bar {
-    border-color: rgba($danger-color, 0.35);
-    background: rgba($danger-color, 0.12);
-  }
+.dark-mode .recording-bar {
+  color: $text-tertiary-dark;
+  &.is-cancelling { color: $danger-color; }
+}
 
-  .rec-time {
-    color: $text-primary-dark;
-  }
+.dark-mode .rec-time {
+  color: $text-primary-dark;
+}
 
-  .rec-hint {
-    color: $text-tertiary-dark;
-  }
+.input-section button:focus-visible {
+  outline: 2px solid $primary-color;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rec-wave i { transition: none; }
 }
 </style>

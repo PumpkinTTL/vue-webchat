@@ -1,58 +1,50 @@
 <template>
   <div class="room-list">
-    <!-- 空状态 -->
-    <div v-if="rooms.length === 0" class="empty-state animate__animated animate__fadeIn" style="--animate-duration: 0.5s">
-      <div class="empty-icon animate__animated animate__bounceIn" style="--animate-duration: 0.6s; --animate-delay: 0.1s">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
-          <path d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </div>
-      <p class="empty-text animate__animated animate__fadeInUp" style="--animate-duration: 0.4s; --animate-delay: 0.2s">暂无房间</p>
-      <p class="empty-hint animate__animated animate__fadeInUp" style="--animate-duration: 0.4s; --animate-delay: 0.25s">创建或加入房间开始聊天</p>
+    <div v-if="rooms.length === 0" class="empty-state">
+      <svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+        <path d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <p class="empty-text">暂无房间</p>
+      <p class="empty-hint">创建或加入房间开始聊天</p>
     </div>
 
-    <!-- 房间列表 -->
-    <div v-else class="room-items">
-      <TransitionGroup name="room-list" tag="div" class="room-items-inner">
-        <div
-          v-for="(room, index) in rooms"
-          :key="room.id"
-          class="room-item animate__animated animate__fadeInLeft"
-          :class="{ 'room-active': room.id === activeRoomId }"
-          :style="{ '--animate-duration': '0.35s', '--animate-delay': `${index * 0.04}s` }"
-          @click="selectRoom(room)"
+    <ul v-else class="room-items">
+      <li
+        v-for="room in rooms"
+        :key="room.id"
+        class="room-item"
+        :class="{ 'room-active': room.id === activeRoomId }"
+      >
+        <button
+          type="button"
+          class="room-select"
+          :aria-pressed="room.id === activeRoomId"
+          @click="emit('selectRoom', room)"
         >
-          <div class="room-icon">
-            {{ room.name?.charAt(0) || 'R' }}
-          </div>
-          
-          <div class="room-content">
-            <div class="room-header">
-              <span class="room-name">{{ room.name }}</span>
+          <span class="room-icon" aria-hidden="true">{{ room.name?.charAt(0) || 'R' }}</span>
+          <span class="room-content">
+            <span class="room-header">
+              <span class="room-name" :title="room.name">{{ room.name }}</span>
               <span v-if="KARAOKE_ENABLED && room.room_type === 'karaoke'" class="room-type-badge">K歌</span>
-              <span class="room-badge">
-                <span class="badge-label">ID</span>
-                <span class="badge-value">{{ room.id }}</span>
+            </span>
+            <span class="room-meta">
+              <span class="room-id">ID {{ room.id }}</span>
+              <span v-if="room.description && room.description !== room.name" class="room-desc" :title="room.description">
+                {{ room.description }}
               </span>
-            </div>
-            <p class="room-desc">{{ room.description || '暂无简介' }}</p>
-          </div>
-
-          <!-- 未读消息数 + 退出房间按钮 -->
-          <div class="room-actions">
-            <div v-if="room.unreadCount" class="unread-badge animate__animated animate__pulse" style="--animate-duration: 0.5s">
-              {{ room.unreadCount > 99 ? '99+' : room.unreadCount }}
-            </div>
-
-            <button class="leave-room-btn" @click.stop="handleLeaveRoom(room)" title="退出房间">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-            </button>
-          </div>
-        </div>
-      </TransitionGroup>
-    </div>
+            </span>
+          </span>
+          <span v-if="room.unreadCount" class="unread-badge" :aria-label="`${room.unreadCount} 条未读消息`">
+            {{ room.unreadCount > 99 ? '99+' : room.unreadCount }}
+          </span>
+        </button>
+        <button type="button" class="leave-room-btn" @click="handleLeaveRoom(room)" :aria-label="`退出房间 ${room.name}`" title="退出房间">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+            <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </li>
+    </ul>
   </div>
 </template>
 
@@ -78,10 +70,6 @@ const emit = defineEmits<{
   leaveRoom: [room: Room]
 }>()
 
-const selectRoom = (room: Room) => {
-  emit('selectRoom', room)
-}
-
 const handleLeaveRoom = (room: Room) => {
   Modal.confirm({
     title: '确认退出',
@@ -100,13 +88,9 @@ const handleLeaveRoom = (room: Room) => {
 // 变量已通过 vite.config.ts 全局导入
 
 .room-list {
-  display: flex;
-  flex-direction: column;
-  gap: $spacing-sm;
-  padding: $spacing-md;
+  padding: $spacing-sm 0;
 }
 
-// ==================== 空状态 ====================
 .empty-state {
   display: flex;
   flex-direction: column;
@@ -117,20 +101,10 @@ const handleLeaveRoom = (room: Room) => {
 }
 
 .empty-icon {
-  width: 64px;
-  height: 64px;
-  background: rgba($primary-color, 0.1);
-  border-radius: $border-radius-lg;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  width: $icon-empty;
+  height: $icon-empty;
+  color: $text-tertiary;
   margin-bottom: $spacing-lg;
-
-  svg {
-    width: 32px;
-    height: 32px;
-    color: $primary-color;
-  }
 }
 
 .empty-text {
@@ -138,105 +112,69 @@ const handleLeaveRoom = (room: Room) => {
   font-size: $font-size-base;
   font-weight: $font-weight-semibold;
   color: $text-primary;
-  margin: 0 0 $spacing-xs 0;
-  transition: color $transition-base;
-}
-
-.dark-mode .empty-text {
-  color: $text-primary-dark;
+  margin: 0 0 $spacing-xs;
 }
 
 .empty-hint {
   font-size: $font-size-sm;
   color: $text-tertiary;
   margin: 0;
-  transition: color $transition-base;
 }
 
-.dark-mode .empty-hint {
-  color: $text-tertiary-dark;
-}
-
-// ==================== 房间列表 ====================
 .room-items {
-  display: flex;
-  flex-direction: column;
-  gap: $spacing-xs;
-}
-
-.room-items-inner {
-  display: flex;
-  flex-direction: column;
-  gap: $spacing-xs;
-}
-
-// 列表过渡动画
-.room-list-enter-active,
-.room-list-leave-active {
-  transition: all 0.3s ease;
-}
-
-.room-list-enter-from {
-  opacity: 0;
-  transform: translateX(-20px);
-}
-
-.room-list-leave-to {
-  opacity: 0;
-  transform: translateX(20px);
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 
 .room-item {
   display: flex;
   align-items: center;
-  gap: $spacing-md;
-  padding: $spacing-md;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: $border-radius-base;
-  cursor: pointer;
-  transition: all $transition-fast;
-  position: relative;
+  min-height: $list-row-height;
+  padding-right: $spacing-sm;
+  transition: background-color $transition-fast;
 
   &:hover {
-    background: rgba($primary-color, 0.05);
-    border-color: rgba($primary-color, 0.1);
+    background: $surface-hover;
   }
 
   &.room-active {
-    background: rgba($primary-color, 0.1);
-    border-color: $primary-color;
-
-    .room-icon {
-      background: $primary-color;
-      color: white;
-    }
-
-    .room-name {
-      color: $primary-color;
-    }
+    background: $surface-selected;
   }
 }
 
-// ==================== 房间图标 ====================
+.room-select {
+  flex: 1;
+  min-width: 0;
+  min-height: $list-row-height;
+  display: flex;
+  align-items: center;
+  gap: $spacing-sm;
+  padding: $spacing-sm $spacing-sm $spacing-sm $spacing-md;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 .room-icon {
-  width: 40px;
-  height: 40px;
-  background: rgba($primary-color, 0.1);
-  color: $primary-color;
-  border-radius: $border-radius-base;
+  width: $avatar-size-md;
+  height: $avatar-size-md;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  background: $bg-color-page;
+  color: $text-secondary;
+  border-radius: $border-radius-sm;
   font-family: $font-family-heading;
   font-size: $font-size-lg;
-  font-weight: $font-weight-bold;
+  font-weight: $font-weight-semibold;
   text-transform: uppercase;
-  flex-shrink: 0;
-  transition: all $transition-fast;
 }
 
-// ==================== 房间内容 ====================
 .room-content {
   flex: 1;
   min-width: 0;
@@ -245,7 +183,8 @@ const handleLeaveRoom = (room: Room) => {
   gap: $spacing-xs;
 }
 
-.room-header {
+.room-header,
+.room-meta {
   display: flex;
   align-items: center;
   gap: $spacing-sm;
@@ -254,17 +193,12 @@ const handleLeaveRoom = (room: Room) => {
 
 .room-type-badge {
   flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: $border-radius-sm;
-  background: rgba($primary-color, 0.12);
-  color: $primary-color;
-  font-size: 10px;
-  font-weight: $font-weight-semibold;
-  line-height: 16px;
+  color: $text-secondary;
+  font-size: $font-size-xs;
 }
 
 .room-name {
-  flex: 1 1 auto;
+  flex: 1;
   min-width: 0;
   font-family: $font-family-heading;
   font-size: $font-size-base;
@@ -273,188 +207,120 @@ const handleLeaveRoom = (room: Room) => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: color $transition-base;
 }
 
-.dark-mode .room-name {
-  color: $text-primary-dark;
-}
-
-.room-badge {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px 6px;
-  background: rgba($text-tertiary, 0.1);
-  border-radius: $border-radius-sm;
+.room-meta {
   font-size: $font-size-xs;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.badge-label {
   color: $text-tertiary;
-  font-weight: $font-weight-medium;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  transition: color $transition-base;
-  white-space: nowrap;
 }
 
-.dark-mode .badge-label {
-  color: $text-tertiary-dark;
-}
-
-.badge-value {
-  color: $text-secondary;
-  font-weight: $font-weight-semibold;
-  transition: color $transition-base;
-  white-space: nowrap;
-}
-
-.dark-mode .badge-value {
-  color: $text-secondary-dark;
+.room-id {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .room-desc {
-  font-size: $font-size-sm;
-  color: $text-tertiary;
-  margin: 0;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: color $transition-base;
 }
 
-.dark-mode .room-desc {
-  color: $text-tertiary-dark;
-}
-
-// ==================== 右侧操作区（未读徽章 + 退出） ====================
-.room-actions {
-  display: flex;
-  align-items: center;
-  gap: $spacing-sm;
-  flex-shrink: 0;
-  margin-left: auto;
-}
-
-// ==================== 未读消息徽章 ====================
 .unread-badge {
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
-  background: $danger-color;
-  color: white;
-  border-radius: $border-radius-round;
+  min-width: $icon-control;
+  height: $icon-control;
+  padding: 0 $spacing-xs;
   display: flex;
   align-items: center;
   justify-content: center;
+  background: $danger-color;
+  color: #fff;
+  border-radius: $border-radius-round;
   font-size: $font-size-xs;
-  font-weight: $font-weight-bold;
+  font-weight: $font-weight-semibold;
+  font-variant-numeric: tabular-nums;
   flex-shrink: 0;
   white-space: nowrap;
   line-height: 1;
 }
 
-// ==================== 退出房间按钮 ====================
 .leave-room-btn {
-  width: 32px;
-  height: 32px;
+  width: $control-height-sm;
+  height: $control-height-sm;
+  padding: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   background: transparent;
   color: $text-tertiary;
   border: none;
   border-radius: $border-radius-sm;
   cursor: pointer;
-  flex-shrink: 0;
-  transition: all $transition-fast;
+  transition: background-color $transition-fast, color $transition-fast;
 
   svg {
-    width: 18px;
-    height: 18px;
+    width: $icon-inline;
+    height: $icon-inline;
   }
 
   &:hover {
-    background: rgba($danger-color, 0.1);
+    background: $surface-hover;
     color: $danger-color;
-  }
-
-  &:active {
-    transform: scale(0.95);
   }
 }
 
-// ==================== 移动端适配 ====================
+.room-select:focus-visible,
+.leave-room-btn:focus-visible {
+  outline: 2px solid $primary-color;
+  outline-offset: -2px;
+}
+
 @media (max-width: 768px) {
-  .room-list {
-    padding: $spacing-sm;
-    gap: $spacing-xs;
-  }
-
-  .empty-icon {
-    width: 56px;
-    height: 56px;
-
-    svg {
-      width: 28px;
-      height: 28px;
-    }
-  }
-
-  .empty-text {
-    font-size: $font-size-sm;
-  }
-
-  .empty-hint {
-    font-size: 12px;
-  }
-
-  .room-item {
-    padding: $spacing-sm;
-    gap: $spacing-sm;
-  }
-
-  .room-icon {
-    width: 36px;
-    height: 36px;
-    font-size: $font-size-base;
-  }
-
-  .room-name {
-    font-size: $font-size-sm;
-  }
-
-  .room-badge {
-    padding: 1px 4px;
-    font-size: 10px;
-  }
-
-  .room-actions {
-    gap: 6px;
-  }
-
   .leave-room-btn {
-    width: 28px;
-    height: 28px;
+    width: $control-height-touch;
+    height: $control-height-touch;
+  }
+}
 
-    svg {
-      width: 16px;
-      height: 16px;
-    }
+.dark-mode .room-item {
+  &:hover {
+    background: $surface-hover-dark;
   }
 
-  .room-desc {
-    font-size: 12px;
+  &.room-active {
+    background: $surface-selected-dark;
   }
+}
 
-  .unread-badge {
-    min-width: 18px;
-    height: 18px;
-    padding: 0 5px;
-    font-size: 10px;
-  }
+.dark-mode .room-icon {
+  background: $bg-color-dark;
+  color: $text-secondary-dark;
+}
+
+.dark-mode .empty-text,
+.dark-mode .room-name {
+  color: $text-primary-dark;
+}
+
+.dark-mode .room-type-badge {
+  color: $text-secondary-dark;
+}
+
+.dark-mode .empty-icon,
+.dark-mode .empty-hint,
+.dark-mode .room-meta,
+.dark-mode .leave-room-btn {
+  color: $text-tertiary-dark;
+}
+
+.dark-mode .leave-room-btn:hover {
+  background: $surface-hover-dark;
+  color: $danger-color;
+}
+
+.dark-mode .room-select:focus-visible,
+.dark-mode .leave-room-btn:focus-visible {
+  outline-color: $primary-light;
 }
 </style>
