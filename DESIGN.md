@@ -145,6 +145,7 @@ z-index 一律引用变量，不写字面量：
 - 过渡一律 `$transition-fast 150ms` / `$transition-base 200ms` / `$transition-slow 300ms`
 - 只过渡具体属性（`opacity`、`transform`、`color`、`box-shadow`），**禁止 `transition: all`**
 - 循环动效（呼吸圈等）周期 `1.8s` 以上，避免焦躁感
+- 切换 Tab / 一级页不播放入场动画；页面内容不飞入或弹出，动效只用于局部交互反馈
 
 ## 9. 深色模式
 
