@@ -803,8 +803,8 @@ defineExpose({
 .msg-row {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
-  padding: 8px 0;
+  gap: $spacing-sm;
+  padding: $spacing-xs 0;
   width: 100%;
 
   &.msg-own {
@@ -815,16 +815,9 @@ defineExpose({
     justify-content: center;
   }
 
-  // 新消息动画 - 接收消息（左边）从左往右
+  // 新消息仅做轻微上浮淡入，避免对话流出现缩放跳动
   &.msg-new {
-    animation: msgReceiveIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-    transform-origin: left center;
-  }
-
-  // 新消息动画 - 发送消息（右边）从右往左
-  &.msg-new.msg-own {
-    animation: msgSendIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-    transform-origin: right center;
+    animation: msgEnterIn 0.22s ease-out forwards;
   }
   
   // 高亮消息时重置 transform-origin
@@ -833,29 +826,15 @@ defineExpose({
   }
 }
 
-// 接收消息动画 - 从左往右
-@keyframes msgReceiveIn {
-  0% {
+@keyframes msgEnterIn {
+  from {
     opacity: 0;
-    transform: scale(0.4);
+    transform: translateY(4px);
   }
 
-  100% {
+  to {
     opacity: 1;
-    transform: scale(1);
-  }
-}
-
-// 发送消息动画 - 从右往左
-@keyframes msgSendIn {
-  0% {
-    opacity: 0;
-    transform: scale(0.4);
-  }
-
-  100% {
-    opacity: 1;
-    transform: scale(1);
+    transform: translateY(0);
   }
 }
 
@@ -928,9 +907,9 @@ defineExpose({
 // 头像容器
 .msg-avatar-wrapper {
   position: relative;
-  width: 48px;
-  height: 48px;
-  min-width: 48px;
+  width: $avatar-size-xs;
+  height: $avatar-size-xs;
+  min-width: $avatar-size-xs;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -984,33 +963,26 @@ defineExpose({
 
 // 头像
 .msg-avatar {
-  width: 36px;
-  height: 36px;
-  min-width: 36px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, $primary-color, $primary-light);
+  width: 100%;
+  height: 100%;
+  border-radius: $border-radius-sm;
+  background: $primary-color;
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
   position: relative;
+  z-index: 1;
 
   // 他人消息：可点击发起通话
   &--clickable {
     cursor: pointer;
-    transition: transform $transition-fast, box-shadow $transition-fast;
+    transition: opacity $transition-fast;
 
     &:hover {
-      transform: scale(1.08);
-      box-shadow: 0 0 0 2px rgba($success-color, 0.5);
+      opacity: 0.85;
     }
   }
-  z-index: 1;
-  // 层次感：外扩 2px 底色描边（对齐列表背景，形成"留白"）+ 1px hairline 外环 + 极轻投影
-  // 用 box-shadow 实现，不改变头像尺寸，内容不被裁切
-  box-shadow: 0 0 0 2px $bg-color,
-    0 0 0 3px rgba($text-primary, 0.12),
-    0 1px 3px rgba($text-primary, 0.12);
 
   img {
     width: 100%;
@@ -1020,9 +992,9 @@ defineExpose({
 }
 
 .avatar-char {
-  font-size: 14px;
-  font-weight: 600;
-  color: white;
+  font-size: $font-size-sm;
+  font-weight: $font-weight-semibold;
+  color: #fff;
 }
 
 // 他人消息内容区
@@ -1030,7 +1002,7 @@ defineExpose({
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
+  gap: $spacing-xs;
   min-width: 0;
   max-width: 70%;
 }
@@ -1040,7 +1012,7 @@ defineExpose({
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 6px;
+  gap: $spacing-xs;
   min-width: 0;
   max-width: 70%;
 }
@@ -1113,10 +1085,11 @@ defineExpose({
 
 // 气泡
 .msg-bubble {
-  padding: 11px 15px;
-  border-radius: 4px 12px 12px 12px;
-  font-size: 15px;
-  line-height: 1.55;
+  padding: $spacing-sm ($spacing-sm + $spacing-xs);
+  border: 1px solid $border-hairline;
+  border-radius: $border-radius-sm $border-radius-sm $border-radius-sm $border-radius-xs;
+  font-size: $font-size-base;
+  line-height: 1.5;
   background: $bg-color-elevated;
   color: $text-primary;
   box-shadow: none;
@@ -1125,15 +1098,17 @@ defineExpose({
   max-width: 100%;
 
   &.msg-bubble-own {
+    border-color: transparent;
     background: $primary-color;
     color: #fff;
-    border-radius: 12px 4px 12px 12px;
+    border-radius: $border-radius-sm $border-radius-sm $border-radius-xs $border-radius-sm;
   }
 
   &.msg-image,
   &.msg-file,
   &.msg-video,
   &.msg-audio {
+    border: none !important;
     background: transparent !important;
     padding: 0 !important;
     box-shadow: none !important;
@@ -1225,19 +1200,18 @@ defineExpose({
 .msg-edited {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-size: 11px;
-  color: rgba(0, 0, 0, 0.45);
+  gap: $spacing-xs;
+  font-size: $font-size-xs;
+  color: $text-tertiary;
 
   svg {
-    width: 12px;
-    height: 12px;
+    width: $icon-inline;
+    height: $icon-inline;
   }
 }
 
-// 深色模式
 .dark-mode .msg-edited {
-  color: rgba(255, 255, 255, 0.45);
+  color: $text-tertiary-dark;
 }
 
 // 深色模式 - 图片菜单按钮
@@ -1585,13 +1559,8 @@ html.dark-mode {
 }
 
 .msg-read-status {
-  font-size: 11px;
+  font-size: $font-size-xs;
   color: $text-tertiary;
-
-  &.read {
-    color: $primary-color;
-    font-weight: 500;
-  }
 }
 
 .msg-read-count {
@@ -1605,8 +1574,8 @@ html.dark-mode {
   align-items: center;
 
   svg {
-    width: 16px;
-    height: 16px;
+    width: $icon-inline;
+    height: $icon-inline;
   }
 }
 
@@ -1824,20 +1793,15 @@ html.dark-mode {
 // 深色模式
 .dark-mode {
   .msg-bubble {
+    border-color: $border-hairline-dark;
     background: $bg-color-elevated-dark;
     color: $text-primary-dark;
 
     &.msg-bubble-own {
+      border-color: transparent;
       background: $primary-color;
-      color: white;
+      color: #fff;
     }
-  }
-
-  // 深色模式头像层次：描边对齐深色列表背景 + 更浅 hairline + 更深投影
-  .msg-avatar {
-    box-shadow: 0 0 0 2px $bg-color-dark,
-      0 0 0 3px rgba(255, 255, 255, 0.14),
-      0 1px 3px rgba(0, 0, 0, 0.4);
   }
 
   .msg-sender,
@@ -1911,28 +1875,11 @@ html.dark-mode {
 
   .msg-content-left,
   .msg-content-right {
-    max-width: 80%;
+    max-width: 76%;
   }
 
-  .msg-avatar-wrapper {
-    width: 40px;
-    height: 40px;
-    min-width: 40px;
-  }
-
-  .msg-avatar {
-    width: 30px;
-    height: 30px;
-    min-width: 30px;
-  }
-
-  .avatar-char {
-    font-size: 12px;
-  }
-
-  .msg-bubble {
-    padding: 10px 14px;
-    font-size: 14px;
+  .msg-row {
+    gap: $spacing-sm;
   }
 
   .image-wrapper {
@@ -1959,16 +1906,9 @@ html.dark-mode {
     font-size: 12px;
   }
 
-  .msg-sender {
-    font-size: 12px;
-  }
-
-  .msg-time {
-    font-size: 11px;
-  }
-
+  .msg-sender,
   .msg-meta-own {
-    font-size: 11px;
+    font-size: $font-size-xs;
   }
 }
 </style>

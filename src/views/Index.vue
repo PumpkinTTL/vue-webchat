@@ -2940,12 +2940,12 @@ html.dark-mode .chat-app {
   }
 
   .chat-main {
-    background: $bg-color-dark;
+    background: $chat-canvas-dark;
   }
 
   .chat-header {
     background: $bg-color-elevated-dark;
-    border-color: $border-base-dark;
+    border-color: $border-hairline-dark;
   }
 
   .chat-back-btn {
@@ -2957,8 +2957,8 @@ html.dark-mode .chat-app {
   }
 
   .input-area {
-    background: $bg-color-elevated-dark;
-    border-color: $border-base-dark;
+    background: $chat-canvas-dark;
+    border-color: $border-hairline-dark;
   }
 
   :deep(.loading-state) {
@@ -3115,7 +3115,7 @@ html.dark-mode .chat-app {
   min-width: 0;
   height: 100%;
   overflow: hidden;
-  background: $bg-color;
+  background: $chat-canvas;
 }
 
 // 聊天头部 - 固定高度
@@ -3124,10 +3124,10 @@ html.dark-mode .chat-app {
   flex: 0 0 $app-header-height;
   display: flex;
   align-items: center;
-  padding: 0 12px;
-  gap: 8px;
+  padding: 0 $spacing-sm;
+  gap: $spacing-sm;
   background: $bg-color-elevated;
-  border-bottom: 1px solid $border-base;
+  border-bottom: 1px solid $border-hairline;
 }
 
 .chat-back-btn {
@@ -3223,10 +3223,10 @@ html.dark-mode .chat-app {
 // 输入区域 - 固定高度
 .input-area {
   flex: 0 0 auto;
-  padding: 14px 20px;
-  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-  background: $bg-color-elevated;
-  border-top: 1px solid $border-base;
+  padding: $spacing-sm $spacing-md;
+  padding-bottom: calc(#{$spacing-sm} + env(safe-area-inset-bottom, 0px));
+  background: $chat-canvas;
+  border-top: 1px solid $border-hairline;
   position: relative;
 }
 
@@ -3281,12 +3281,12 @@ html.dark-mode .chat-app {
   }
 
   .chat-header {
-    padding: 0 12px;
+    padding: 0 $spacing-sm;
   }
 
   .input-area {
-    padding: 10px 12px;
-    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    padding: $spacing-sm ($spacing-sm + $spacing-xs);
+    padding-bottom: calc(#{$spacing-sm} + env(safe-area-inset-bottom, 0px));
   }
 }
 </style>

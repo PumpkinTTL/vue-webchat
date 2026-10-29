@@ -130,7 +130,7 @@ const handleLeaveRoom = (room: Room) => {
 .room-item {
   display: flex;
   align-items: center;
-  min-height: $list-row-height;
+  min-height: $list-row-height-dense;
   padding-right: $spacing-sm;
   transition: background-color $transition-fast;
 
@@ -146,10 +146,10 @@ const handleLeaveRoom = (room: Room) => {
 .room-select {
   flex: 1;
   min-width: 0;
-  min-height: $list-row-height;
+  min-height: $list-row-height-dense;
   display: flex;
   align-items: center;
-  gap: $spacing-sm;
+  gap: $spacing-sm + $spacing-xs;
   padding: $spacing-sm $spacing-sm $spacing-sm $spacing-md;
   border: none;
   background: transparent;
@@ -160,8 +160,8 @@ const handleLeaveRoom = (room: Room) => {
 }
 
 .room-icon {
-  width: $avatar-size-md;
-  height: $avatar-size-md;
+  width: $avatar-size-sm;
+  height: $avatar-size-sm;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -170,7 +170,7 @@ const handleLeaveRoom = (room: Room) => {
   color: $text-secondary;
   border-radius: $border-radius-sm;
   font-family: $font-family-heading;
-  font-size: $font-size-lg;
+  font-size: $font-size-base;
   font-weight: $font-weight-semibold;
   text-transform: uppercase;
 }
@@ -187,7 +187,7 @@ const handleLeaveRoom = (room: Room) => {
 .room-meta {
   display: flex;
   align-items: center;
-  gap: $spacing-sm;
+  gap: $spacing-xs;
   min-width: 0;
 }
 
@@ -202,7 +202,7 @@ const handleLeaveRoom = (room: Room) => {
   min-width: 0;
   font-family: $font-family-heading;
   font-size: $font-size-base;
-  font-weight: $font-weight-semibold;
+  font-weight: $font-weight-medium;
   color: $text-primary;
   white-space: nowrap;
   overflow: hidden;

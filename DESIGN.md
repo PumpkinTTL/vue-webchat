@@ -78,7 +78,8 @@
 
 | 变量 | 值 | 用途 |
 |---|---|---|
-| `$border-radius-sm` | 8px | 小标签、头像 |
+| `$border-radius-xs` | 4px | 气泡尾角 |
+| `$border-radius-sm` | 8px | 小标签、头像、消息气泡 |
 | `$border-radius-base` | 12px | 输入框、Toast |
 | `$border-radius-lg` | 16px | 卡片 |
 | `$border-radius-xl` | 20px | 弹窗 |
@@ -99,12 +100,12 @@ z-index 一律引用变量，不写字面量：
 | `$control-height-sm / md / lg` | `32 / 36 / 40px` | 小、中、大控件 |
 | `$control-height-touch / xl` | `44 / 48px` | 触控目标、按住说话 |
 | `$icon-inline / control / nav / empty` | `16 / 20 / 22 / 24px` | 行内、控件、导航、空态图标 |
-| `$avatar-size-md / lg` | `40 / 48px` | 列表头像、空态图标底 |
+| `$avatar-size-xs / sm / md / lg` | `32 / 36 / 40 / 48px` | 消息头像 / 房间列表 / 设置 / 空态图标底 |
 | `$app-tabbar-height` | `58px` | 移动端底部 Tab |
 | `$app-rail-width / -compact` | `76 / 64px` | PC 左侧 Rail |
 | `$app-side-width / -compact` | `320 / 280px` | 消息列表列 |
 | `$app-content-max` | `640px` | 我的内容宽度 |
-| `$list-row-height` | `64px` | 列表行 / 设置行 |
+| `$list-row-height / -dense` | `64 / 60px` | 设置行 / 聊天列表行 |
 | `$app-switch-width / height` | `44 / 26px` | 开关 |
 | `$font-size-2xs` | `10px` | 仅计数徽标 |
 
@@ -119,7 +120,9 @@ z-index 一律引用变量，不写字面量：
 - 移动端文本输入使用 `$font-size-lg`（16px）与 `$control-height-touch`（44px），避免 iOS Safari 聚焦时自动放大；不靠压缩字号挤入工具按钮。
 
 ### 列表、链接与录音
-- 房间行最小 `$list-row-height`，头像 `$avatar-size-md`；ID/描述均 `$font-size-xs`，ID 为 `tabular-nums` 裸文字。选中用中性底，不画蓝色外框；同名简介不重复显示。
+- 房间行最小 `$list-row-height-dense`，头像 `$avatar-size-sm`，名称 `$font-weight-medium`；ID/描述均 `$font-size-xs`，ID 为 `tabular-nums` 裸文字。选中用中性底，不画蓝色外框；同名简介不重复显示。
+- 聊天画布使用 `$chat-canvas`（次级底），他人气泡为 `$bg-color-elevated` + hairline 描边，自己的气泡为主色；以此保证亮色下气泡与背景有明确层次。
+- 消息头像 `$avatar-size-xs`，不加外环/投影；消息纵向间距保持紧凑，内容列宽度上限桌面 70%、移动 76%。
 - 聊天背景使用纯色，不铺装饰纹理。消息链接沿用气泡布局，内部透明无边框；完整 URL 可折行，细下划线识别链接，保留外链安全确认。引用仅左边线分隔，不套毛玻璃卡片。
 - 录音反馈只保留一行计时、真实电平和上滑取消提示，不再悬浮第二张提示卡。按住说话为中性底，录音/取消靠文字与边线区分，红色仅用于取消和录音指示点。
 - 附件菜单保留全部入口，图标为中性线形；危险/恢复操作用功能色，不为不同文件类型绘制彩色渐变。
@@ -184,3 +187,4 @@ z-index 一律引用变量，不写字面量：
 - 2026-10-28 深色修复：全量替换 72 处 `:global(.dark-mode)` 选择器为 `.dark-mode .foo`，修复构建后目标类丢失导致的深色样式失效/泄漏；刷新恢复 Tab 与聊天页状态，不再强行进房间。
 - 2026-10-28 导航收敛：撤掉「成员」一级 Tab，只保留「消息 / 我的」；成员列表后续从房间详情进入（当前不做）。
 - 2026-10-29 扁平化：新增双主题中性 hover/selected/hairline token；首页去蓝框与叠底，ID回归辅助文字；工具按钮透明、链接和引用去嵌套卡片/模糊/投影，录音提示合并，附件类型图标去彩色渐变；删除列表装饰动画和对应冗余样式。音频/WebRTC及上传业务保持不变。
+- 2026-10-29 消息密度（微信式）：聊天画布改 `$chat-canvas` 次级底，他人气泡白底 + hairline 描边、8px 圆角，消息头像 32px 去外环；首页行 60px、头像 36px、标题 16px；会话头部只保留在线人数与异常连接提示；新消息改为轻微上浮淡入。新增 `$avatar-size-xs/sm`、`$list-row-height-dense`、`$border-radius-xs`。

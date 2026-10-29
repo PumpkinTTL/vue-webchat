@@ -1163,7 +1163,7 @@ defineExpose({
   width: 100%;
   height: $control-height-lg;
   padding: 0 $control-height-xl 0 $spacing-md;
-  background: $bg-color;
+  background: $bg-color-elevated;
   color: $text-primary;
   border: 1px solid $border-hairline;
   border-radius: $border-radius-base;
@@ -1187,7 +1187,7 @@ defineExpose({
 }
 
 .dark-mode .text-input {
-  background: $bg-color-dark;
+  background: $bg-color-page-dark;
   color: $text-primary-dark;
   border-color: $border-hairline-dark;
 
@@ -1469,9 +1469,9 @@ defineExpose({
 .voice-input {
   width: 100%;
   min-height: $control-height-xl;
-  border: 1px solid transparent;
+  border: 1px solid $border-hairline;
   border-radius: $border-radius-sm;
-  background: $surface-hover;
+  background: $bg-color-elevated;
   color: $text-primary;
   font: inherit;
   font-size: $font-size-sm;
@@ -1542,7 +1542,8 @@ defineExpose({
 }
 
 .dark-mode .voice-input {
-  background: $surface-hover-dark;
+  border-color: $border-hairline-dark;
+  background: $bg-color-page-dark;
   color: $text-primary-dark;
 
   &.is-recording { border-color: $primary-light; color: $primary-light; }

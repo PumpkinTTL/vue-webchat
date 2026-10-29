@@ -458,8 +458,8 @@ defineExpose({ scrollToBottom, scrollToBottomWithHistory, scrollToMessage, obser
   height: 100%;
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 20px 20px 24px;
-  background-color: $bg-color;
+  padding: $spacing-md $spacing-md ($spacing-md + $spacing-xs);
+  background-color: $chat-canvas;
   -webkit-overflow-scrolling: touch;
 
   &::-webkit-scrollbar {
@@ -478,10 +478,16 @@ defineExpose({ scrollToBottom, scrollToBottomWithHistory, scrollToMessage, obser
 
 // 深色模式适配
 .dark-mode .message-list {
-  background-color: $bg-color-dark;
+  background-color: $chat-canvas-dark;
 
   &::-webkit-scrollbar-thumb {
     background: rgba(148, 163, 184, 0.4);
+  }
+}
+
+@media (max-width: 768px) {
+  .message-list {
+    padding: $spacing-sm ($spacing-sm + $spacing-xs) $spacing-md;
   }
 }
 

@@ -76,7 +76,7 @@ const emit = defineEmits<{
   align-items: center;
   justify-content: space-between;
   gap: $spacing-sm;
-  padding: $spacing-md;
+  padding: $spacing-sm + $spacing-xs $spacing-md;
   border-bottom: 1px solid $border-hairline;
 }
 
@@ -86,10 +86,10 @@ const emit = defineEmits<{
   h1 {
     margin: 0;
     font-family: $font-family-heading;
-    font-size: $font-size-xl;
+    font-size: $font-size-lg;
     font-weight: $font-weight-semibold;
     color: $text-primary;
-    line-height: 1.2;
+    line-height: 1.25;
   }
 
   p {
