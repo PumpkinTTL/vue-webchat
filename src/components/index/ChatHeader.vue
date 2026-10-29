@@ -41,14 +41,21 @@
           <div v-else key="badges" class="header-badges">
             <!-- 在线人数 -->
             <div class="badge badge-online">
-              <span class="online-dot"></span>
-              <span>{{ onlineUsers }} 人在线</span>
+              <div class="online-dot"></div>
+              <span>{{ totalUsers }}人 / {{ onlineUsers }}在线</span>
             </div>
-
-            <!-- 仅在连接异常时提示，正常时不占位 -->
-            <div v-if="!wsConnected" class="badge badge-connection">
-              <span class="connection-dot" />
-              <span>连接中</span>
+            
+            <!-- 连接状态 -->
+            <div class="badge badge-connection" :class="{ 'ws-connected': wsConnected }">
+              <div class="connection-glow"></div>
+              <svg v-if="wsConnected" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                <path d="M13 10V3L4 14h7v7l9-11h-7z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                <circle cx="12" cy="12" r="10" stroke-width="2"/>
+                <path d="M2 12h20" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+              <span>{{ wsConnected ? 'Socket' : 'HTTP' }}</span>
             </div>
             
             <!-- 私密房间标识 - 可点击打开亲密度面板 -->
@@ -168,8 +175,8 @@ const isPrivateBadgeLit = computed(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: $spacing-sm;
-  padding: 0 $spacing-sm;
+  gap: $spacing-lg;
+  padding: 0 $spacing-lg;
   height: 100%;
 }
 
@@ -179,20 +186,20 @@ const isPrivateBadgeLit = computed(() => {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: $spacing-sm + $spacing-xs;
+  gap: $spacing-md;
 }
 
 .room-title {
   font-family: $font-family-heading;
-  font-size: $font-size-lg;
+  font-size: $font-size-xl;
   font-weight: $font-weight-semibold;
   color: $text-primary;
   margin: 0;
   white-space: nowrap;
-  overflow: hidden;
+  overflow: visible;
   text-overflow: ellipsis;
-  min-width: 0;
-  transition: color $transition-base;
+  flex-shrink: 0;
+  transition: all 0.3s ease;
   position: relative;
 }
 
@@ -268,13 +275,13 @@ const isPrivateBadgeLit = computed(() => {
 .header-status {
   display: flex;
   align-items: center;
-  min-width: 0;
+  min-height: 28px;
 }
 
 .header-badges {
   display: flex;
   align-items: center;
-  gap: $spacing-sm + $spacing-xs;
+  gap: $spacing-sm;
   flex-wrap: nowrap;
   flex-shrink: 0;
 }
@@ -283,9 +290,12 @@ const isPrivateBadgeLit = computed(() => {
 .typing-indicator {
   display: flex;
   align-items: center;
-  gap: $spacing-xs;
-  color: $text-tertiary;
-  font-size: $font-size-xs;
+  gap: $spacing-sm;
+  padding: $spacing-sm $spacing-md;
+  background: rgba($primary-color, 0.1);
+  border-radius: $border-radius-base;
+  color: $primary-color;
+  font-size: $font-size-sm;
 }
 
 .typing-dots {
@@ -312,10 +322,10 @@ const isPrivateBadgeLit = computed(() => {
 @keyframes typingDot {
   0%, 60%, 100% {
     transform: translateY(0);
-    opacity: 0.6;
+    opacity: 0.7;
   }
   30% {
-    transform: translateY(-3px);
+    transform: translateY(-8px);
     opacity: 1;
   }
 }
@@ -329,45 +339,158 @@ const isPrivateBadgeLit = computed(() => {
   display: flex;
   align-items: center;
   gap: $spacing-xs;
-  color: $text-tertiary;
+  padding: 4px 10px;
+  border-radius: $border-radius-base;
   font-size: $font-size-xs;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  font-weight: $font-weight-medium;
+
+  svg {
+    width: 14px;
+    height: 14px;
+  }
 }
 
 // 在线人数徽章
 .badge-online {
-  color: $text-tertiary;
+  background: rgba($success-color, 0.1);
+  color: $success-color;
+  border: 1px solid rgba($success-color, 0.2);
+  position: relative;
+  overflow: visible;
+  transition: all 0.3s ease;
+  &:hover {
+    background: rgba($success-color, 0.15);
+    border-color: rgba($success-color, 0.3);
+    transform: translateY(-1px);
+  }
 }
 
 .online-dot {
   width: 6px;
   height: 6px;
-  flex-shrink: 0;
   background: $success-color;
   border-radius: $border-radius-round;
+  animation: pulse 2s ease-in-out infinite;
+  position: relative;
+  z-index: 2;
+  box-shadow: 0 0 8px $success-color;
 }
 
-// 连接异常提示
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.7;
+    transform: scale(0.9);
+  }
+}
+
+// 连接状态徽章
 .badge-connection {
-  color: $warning-color;
+  background: rgba($text-tertiary, 0.1);
+  color: $text-tertiary;
+  border: 1px solid rgba($text-tertiary, 0.2);
+  position: relative;
+  overflow: hidden;
+  transition: all 0.3s ease;
+
+  &.ws-connected {
+    background: rgba($primary-color, 0.1);
+    color: $primary-color;
+    border-color: rgba($primary-color, 0.2);
+    
+    svg {
+      animation: lightning-pulse 2s ease-in-out infinite;
+      filter: drop-shadow(0 0 4px $primary-color);
+    }
+    
+    .connection-glow {
+      opacity: 1;
+    }
+    
+    &:hover {
+      background: rgba($primary-color, 0.15);
+      border-color: rgba($primary-color, 0.3);
+      transform: translateY(-1px);
+    }
+  }
+  
+  &:not(.ws-connected) {
+    svg {
+      animation: rotate-slow 3s linear infinite;
+    }
+  }
 }
 
-.connection-dot {
-  width: 6px;
-  height: 6px;
-  flex-shrink: 0;
-  border-radius: $border-radius-round;
-  background: $warning-color;
+.connection-glow {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(45deg, transparent 30%, rgba($primary-color, 0.1) 50%, transparent 70%);
+  background-size: 200% 200%;
+  animation: shimmer-connection 3s ease-in-out infinite;
+  opacity: 0;
+  transition: opacity 0.3s;
+  pointer-events: none;
 }
 
-// 深色模式 - 状态文字
-.dark-mode .badge {
-  color: $text-tertiary-dark;
+@keyframes lightning-pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.8;
+  }
 }
 
+@keyframes rotate-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes shimmer-connection {
+  0%, 100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+// 深色模式 - 连接状态徽章
 .dark-mode .badge-connection {
-  color: $warning-color;
+  background: rgba($text-tertiary-dark, 0.15);
+  color: $text-tertiary-dark;
+  border-color: rgba($text-tertiary-dark, 0.3);
+
+  &.ws-connected {
+    background: rgba($primary-color, 0.15);
+    color: $primary-color;
+    border-color: rgba($primary-color, 0.3);
+    
+    &:hover {
+      background: rgba($primary-color, 0.2);
+      border-color: rgba($primary-color, 0.4);
+    }
+  }
+}
+
+// 深色模式 - 在线徽章
+.dark-mode .badge-online {
+  background: rgba($success-color, 0.15);
+  border-color: rgba($success-color, 0.3);
+  
+  &:hover {
+    background: rgba($success-color, 0.2);
+    border-color: rgba($success-color, 0.4);
+  }
 }
 
 // 私密房间徽章
@@ -951,7 +1074,7 @@ const isPrivateBadgeLit = computed(() => {
 // 徽章过渡动画
 .badges-fade-enter-active,
 .badges-fade-leave-active {
-  transition: opacity $transition-base, transform $transition-base;
+  transition: all 0.3s ease;
 }
 
 .badges-fade-enter-from,
@@ -963,7 +1086,7 @@ const isPrivateBadgeLit = computed(() => {
 // 正在输入过渡动画
 .typing-fade-enter-active,
 .typing-fade-leave-active {
-  transition: opacity $transition-base, transform $transition-base;
+  transition: all 0.2s ease;
 }
 
 .typing-fade-enter-from,
@@ -988,22 +1111,43 @@ const isPrivateBadgeLit = computed(() => {
     font-weight: $font-weight-semibold;
     max-width: none;
     flex-shrink: 1;
+    letter-spacing: -0.01em;
   }
 
   .header-badges {
-    gap: $spacing-xs;
+    gap: 4px;
     flex-shrink: 0;
   }
 
   .badge {
-    font-size: $font-size-xs;
-    gap: $spacing-xs;
+    padding: 4px 6px;
+    font-size: 10px;
+    gap: 3px;
+    min-width: auto;
+
+    svg {
+      width: 12px;
+      height: 12px;
+      flex-shrink: 0;
+    }
+
+    span {
+      white-space: nowrap;
+    }
   }
 
   .online-dot {
     width: 6px;
     height: 6px;
     flex-shrink: 0;
+  }
+
+  .badge-online span {
+    font-size: 10px;
+  }
+
+  .typing-indicator {
+    padding: $spacing-xs $spacing-sm;
   }
   
   .typing-text {
