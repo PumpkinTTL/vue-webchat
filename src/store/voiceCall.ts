@@ -8,6 +8,9 @@ import {
   isIOSDevice,
   requestMicStream,
   restoreAudioSession,
+  isAudioSessionInterrupted,
+  observeAudioInterruption,
+  resumeAudioContext,
 } from '@/utils/audioSession'
 
 /**
@@ -559,7 +562,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
   function playRemoteElement() {
     const el = remoteAudioEl
-    if (!el?.srcObject || !elementPlayback.value || !el.paused || remoteElementPlayPending) return
+    if (!el?.srcObject || !elementPlayback.value || !el.paused || remoteElementPlayPending || isAudioSessionInterrupted()) return
     const request = ++remoteElementPlayRequest
     remoteElementPlayPending = true
     void el.play().then(() => {
@@ -585,7 +588,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     const ctx = audioCtx
     // 恢复在点击同步阶段发起；备用播放器只在实际接管时播放。
     const resume = ctx && ctx.state !== 'running' && ctx.state !== 'closed'
-      ? ctx.resume().catch(() => {}) : Promise.resolve()
+      ? resumeAudioContext(ctx).catch(() => {}) : Promise.resolve()
     playRemoteElement()
     try {
       await resume
@@ -702,7 +705,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   }
 
   function recoverAudio() {
-    if (!isBusy.value || document.visibilityState === 'hidden') return
+    if (!isBusy.value || document.visibilityState === 'hidden' || isAudioSessionInterrupted()) return
     void ensureAudioContext().then(syncRemotePlaybackRoute)
     if (remoteAudioEl?.paused) void resumeRemotePlayback()
     else void recoverMicrophone()
@@ -748,7 +751,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       if (audioCtx && audioCtx.state !== 'running' && audioCtx.state !== 'closed' && ts - lastResumeTry > 1000) {
         lastResumeTry = ts
         syncRemotePlaybackRoute()
-        audioCtx.resume().catch(() => {})
+        resumeAudioContext(audioCtx).catch(() => {})
       }
       if (!audioCtx || audioCtx.state !== 'running') return
       if (!localLevelAnalyser && localStream) {
@@ -1097,7 +1100,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         }
       }
       if (audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
-        await audioCtx.resume()
+        await resumeAudioContext(audioCtx)
       }
       return audioCtx
     } catch (e) {
@@ -1314,6 +1317,9 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     if (bound) return
     bound = true
     bindDeviceChange()
+    observeAudioInterruption(() => {
+      if (isBusy.value) remotePlayBlocked.value = true
+    }, recoverAudio)
     document.addEventListener('visibilitychange', recoverAudio)
     window.addEventListener('pageshow', recoverAudio)
     const ws = useWebSocketStore()

@@ -14,11 +14,11 @@
       class="ab-play"
       :class="{ playing }"
       type="button"
-      :aria-label="error ? '点击重试' : playing ? '暂停' : '播放'"
+      :aria-label="error ? '点击重试' : buffering ? '取消播放' : playing ? '暂停' : '播放'"
       @click.stop="toggle"
     >
       <!-- 缓冲中 -->
-      <svg v-if="buffering && playing" class="ab-spin" viewBox="0 0 24 24" fill="none">
+      <svg v-if="buffering" class="ab-spin" viewBox="0 0 24 24" fill="none">
         <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2.5" opacity="0.25" />
         <path d="M21 12a9 9 0 00-9-9" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />
       </svg>
@@ -106,7 +106,9 @@
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { formatDuration } from '@/utils/video'
 import { decodeAudioDuration } from '@/utils/audio'
-import { claimPlayback, releasePlayback, setNowPlaying } from '@/utils/mediaPlayback'
+import { claimPlayback, releasePlayback, setNowPlaying, isPlaybackOwner } from '@/utils/mediaPlayback'
+import { beginAudioPlayback, endAudioPlayback, isAudioSessionInterrupted, isIOSDevice, observeAudioInterruption, resumeAudioContext } from '@/utils/audioSession'
+import { reportMicDiagnostic } from '@/utils/micDiagnostics'
 
 const props = withDefaults(defineProps<{ src?: string; name?: string; showSync?: boolean; voice?: boolean; durationHint?: number }>(), {
   src: '',
@@ -154,6 +156,246 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null
 let durationRequest: AbortController | null = null
 let durationRequested = false
 let playRequest = 0
+let wantsPlayback = false
+let repairingPlayback = false
+let stalledTimer: ReturnType<typeof setInterval> | null = null
+let unobserveInterruption: (() => void) | null = null
+let lastMediaTime = 0
+let lastProgressAt = 0
+let stallRepairs = 0
+let restorePosition: number | null = null
+let interruptedAt = 0
+let voiceContext: AudioContext | null = null
+let voiceBuffer: AudioBuffer | null = null
+let voiceSource: AudioBufferSourceNode | null = null
+let voiceFetch: AbortController | null = null
+let voiceOffset = 0
+let voiceStartedAt = 0
+let bufferPlayback = false
+let bufferLoading = false
+let bufferAttempted = false
+let bufferRequest = 0
+
+const prepareVoiceContext = () => {
+  if (!props.voice || !isIOSDevice()) return
+  if (!voiceContext || voiceContext.state === 'closed') {
+    const Ctx = window.AudioContext || (window as any).webkitAudioContext
+    if (!Ctx) return
+    try {
+      // 消息播放不需要交互级小缓冲；使用媒体播放策略，减少与系统录屏切换输出缓冲的冲突。
+      voiceContext = new Ctx({ latencyHint: 'playback' })
+    } catch { voiceContext = null; return }
+  }
+  void resumeAudioContext(voiceContext!).catch(() => {})
+}
+
+const bufferPosition = () => voiceContext && voiceSource
+  ? Math.min(voiceBuffer?.duration || 0, voiceOffset + Math.max(0, voiceContext.currentTime - voiceStartedAt))
+  : voiceOffset
+
+const stopBufferSource = () => {
+  if (voiceSource) {
+    voiceOffset = bufferPosition()
+    voiceSource.onended = null
+    try { voiceSource.stop(); voiceSource.disconnect() } catch {}
+    voiceSource = null
+  }
+}
+
+const playVoiceBuffer = async () => {
+  const el = audioEl.value
+  if (!voiceContext || !voiceBuffer || !el || !wantsPlayback || !isPlaybackOwner(el)) return
+  const ctx = voiceContext
+  await resumeAudioContext(ctx)
+  if (voiceContext !== ctx || !wantsPlayback || !isPlaybackOwner(el)) return
+  if (ctx.state !== 'running') throw new Error('系统音频输出尚未恢复')
+  stopBufferSource()
+  if (voiceOffset >= voiceBuffer.duration) voiceOffset = 0
+  const source = ctx.createBufferSource()
+  source.buffer = voiceBuffer
+  source.connect(ctx.destination)
+  voiceSource = source
+  voiceStartedAt = ctx.currentTime
+  source.onended = () => {
+    if (voiceSource !== source) return
+    source.disconnect()
+    voiceSource = null
+    voiceOffset = 0
+    bufferPlayback = false
+    try { el.currentTime = 0 } catch {}
+    onEnded()
+  }
+  source.start(0, voiceOffset)
+  playing.value = true
+  buffering.value = false
+  repairingPlayback = false
+  error.value = false
+  lastProgressAt = Date.now()
+}
+
+const recoverViaVoiceBuffer = async () => {
+  const el = audioEl.value
+  if (!el || !voiceContext || bufferLoading || bufferAttempted) return
+  bufferAttempted = true
+  bufferLoading = true
+  bufferPlayback = true
+  repairingPlayback = true
+  voiceOffset = el.currentTime
+  const request = ++bufferRequest
+  const ctx = voiceContext
+  el.pause()
+  const controller = new AbortController()
+  voiceFetch = controller
+  const timeout = setTimeout(() => controller.abort(), 15000)
+  try {
+    const response = await fetch(props.src, { signal: controller.signal })
+    if (!response.ok) throw new Error('无法读取语音文件')
+    const data = await response.arrayBuffer()
+    const decoded = await ctx.decodeAudioData(data)
+    if (request !== bufferRequest || controller.signal.aborted || !wantsPlayback || !isPlaybackOwner(el)) return
+    voiceBuffer = decoded
+    mediaDuration.value = decoded.duration
+    await playVoiceBuffer()
+  } catch {
+    if (request === bufferRequest && wantsPlayback) failPlayback()
+  } finally {
+    clearTimeout(timeout)
+    if (request === bufferRequest) { voiceFetch = null; bufferLoading = false }
+  }
+}
+
+const stopPlaybackWatch = () => {
+  if (stalledTimer) { clearInterval(stalledTimer); stalledTimer = null }
+  unobserveInterruption?.()
+  unobserveInterruption = null
+}
+
+const finishPlayback = () => {
+  wantsPlayback = false
+  repairingPlayback = false
+  stopPlaybackWatch()
+  bufferRequest++
+  voiceFetch?.abort()
+  voiceFetch = null
+  bufferLoading = false
+  stopBufferSource()
+  if (bufferPlayback && voiceBuffer && audioEl.value) {
+    try { audioEl.value.currentTime = voiceOffset } catch {}
+  }
+  bufferPlayback = false
+  if (voiceContext) { void voiceContext.close().catch(() => {}); voiceContext = null }
+  voiceBuffer = null
+  if (audioEl.value) {
+    endAudioPlayback(audioEl.value)
+    releasePlayback(audioEl.value)
+  }
+}
+
+const failPlayback = () => {
+  const el = audioEl.value
+  void reportMicDiagnostic('audio-playback-failed', `time=${el?.currentTime} ready=${el?.readyState} network=${el?.networkState} bufferPlayback=${bufferPlayback} context=${voiceContext?.state || 'none'} sessionInterrupted=${isAudioSessionInterrupted()} ua=${navigator.userAgent}`)
+  finishPlayback()
+  playRequest++
+  el?.pause()
+  playing.value = false
+  buffering.value = false
+  error.value = true
+}
+
+const requestPlayback = () => {
+  const el = audioEl.value
+  if (!el || !wantsPlayback || !isPlaybackOwner(el) || isAudioSessionInterrupted()) return
+  beginAudioPlayback(el)
+  const request = ++playRequest
+  buffering.value = true
+  void el.play().catch((reason: DOMException) => {
+    if (request !== playRequest || !wantsPlayback) return
+    if (isAudioSessionInterrupted()) return
+    if (reason?.name === 'AbortError' && repairingPlayback) return
+    failPlayback()
+  })
+}
+
+const recoverInterruptedPlayback = () => {
+  const el = audioEl.value
+  if (!el || !wantsPlayback || !isPlaybackOwner(el) || isAudioSessionInterrupted() || document.visibilityState === 'hidden') return
+  repairingPlayback = true
+  lastProgressAt = Date.now()
+  if (bufferPlayback) {
+    if (!bufferLoading) void playVoiceBuffer().catch(failPlayback)
+    return
+  }
+  el.pause()
+  requestPlayback()
+}
+
+const startPlaybackWatch = () => {
+  if (stalledTimer || !audioEl.value || !isIOSDevice()) return
+  lastMediaTime = audioEl.value.currentTime
+  lastProgressAt = Date.now()
+  stallRepairs = 0
+  interruptedAt = 0
+  unobserveInterruption = observeAudioInterruption(() => {
+    if (!wantsPlayback) return
+    repairingPlayback = true
+    playing.value = false
+    buffering.value = true
+    if (bufferPlayback) stopBufferSource()
+  }, recoverInterruptedPlayback)
+  // Safari 可能接受 play() 却永远不推进时钟；以真实 currentTime 检测，不能用计时器假造进度。
+  stalledTimer = setInterval(() => {
+    const el = audioEl.value
+    if (!el || !wantsPlayback || !isPlaybackOwner(el)) { finishPlayback(); return }
+    if (document.visibilityState === 'hidden' || el.seeking) {
+      lastProgressAt = Date.now()
+      return
+    }
+    if (isAudioSessionInterrupted()) {
+      interruptedAt ||= Date.now()
+      if (Date.now() - interruptedAt >= 12000) failPlayback()
+      lastProgressAt = Date.now()
+      return
+    }
+    interruptedAt = 0
+    if (bufferLoading) { lastProgressAt = Date.now(); return }
+    const position = bufferPlayback ? bufferPosition() : el.currentTime
+    if (Math.abs(position - lastMediaTime) > 0.01) {
+      lastMediaTime = position
+      currentTime.value = position
+      lastProgressAt = Date.now()
+      stallRepairs = 0
+      repairingPlayback = false
+      return
+    }
+    if (Date.now() - lastProgressAt < 3000) return
+    if (props.voice && voiceContext && !bufferAttempted) {
+      void recoverViaVoiceBuffer()
+      return
+    }
+    if (bufferPlayback) {
+      if (stallRepairs >= 1) { failPlayback(); return }
+      stallRepairs++
+      lastProgressAt = Date.now()
+      void playVoiceBuffer().catch(failPlayback)
+      return
+    }
+    // 仅 iOS 执行会话中断修复，缓冲/网络卡住也最多重试两次。
+    if (stallRepairs >= 2) {
+      failPlayback()
+      return
+    }
+    stallRepairs++
+    repairingPlayback = true
+    lastProgressAt = Date.now()
+    playing.value = false
+    el.pause()
+    if (stallRepairs === 2) {
+      restorePosition = el.currentTime
+      el.load()
+    }
+    requestPlayback()
+  }, 500)
+}
 
 const percent = computed(() => {
   if (!Number.isFinite(duration.value) || duration.value <= 0) return 0
@@ -168,43 +410,65 @@ const fmt = (s: number) => (isFinite(s) && s > 0 ? formatDuration(s) : '0:00')
 const toggle = () => {
   const el = audioEl.value
   if (!el) return
+  if (bufferPlayback || (wantsPlayback && buffering.value)) {
+    finishPlayback()
+    playRequest++
+    el.pause()
+    playing.value = false
+    buffering.value = false
+    return
+  }
   if (el.paused) {
-    const request = ++playRequest
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
     // 全局互斥：暂停当前正在播放的任意媒体（音频或视频），确保同一时间只播一个
     claimPlayback(el)
+    wantsPlayback = true
+    bufferAttempted = false
+    beginAudioPlayback(el)
+    prepareVoiceContext()
     // 可恢复：这次点击即视为一次重试，清掉上次的错误态
     if (error.value) {
       error.value = false
       try { el.load() } catch { /* ignore */ }
     }
-    buffering.value = true
-    el.play().catch(() => {
-      if (request !== playRequest) return
-      playing.value = false
-      buffering.value = false
-      error.value = true
-      releasePlayback(el)
-    })
+    startPlaybackWatch()
+    requestPlayback()
   } else {
+    finishPlayback()
     playRequest++
     el.pause()
   }
 }
 
 const onPlay = () => {
+  if (bufferPlayback) return
+  if (!audioEl.value || audioEl.value.paused) return
   if (audioEl.value) claimPlayback(audioEl.value)
-  playing.value = true
+  beginAudioPlayback(audioEl.value)
+  wantsPlayback = true
+  startPlaybackWatch()
+  buffering.value = true
   error.value = false
   // 记录当前播放来源，供「一起听」发起时取用
   if (audioEl.value) {
     setNowPlaying({ src: props.src, name: props.name, duration: duration.value, el: audioEl.value })
   }
 }
-const onPause = () => { playing.value = false; buffering.value = false }
-const onPlaying = () => { playing.value = true; buffering.value = false; error.value = false }
-const onEnded = () => { playing.value = false; buffering.value = false; currentTime.value = 0; releasePlayback(audioEl.value!) }
+const onPause = () => {
+  if (bufferPlayback) return
+  playing.value = false
+  if (wantsPlayback && (repairingPlayback || isAudioSessionInterrupted() || document.visibilityState === 'hidden')) return
+  buffering.value = false
+  finishPlayback()
+}
+const onPlaying = () => {
+  if (bufferPlayback) { audioEl.value?.pause(); return }
+  repairingPlayback = false; playing.value = true; buffering.value = false; error.value = false
+}
+const onEnded = () => { finishPlayback(); playing.value = false; buffering.value = false; currentTime.value = 0 }
 const onError = () => {
+  if (bufferPlayback) return
+  finishPlayback()
   playing.value = false
   buffering.value = false
   error.value = true
@@ -225,6 +489,11 @@ const onError = () => {
 }
 const onLoaded = () => {
   const el = audioEl.value
+  if (el && restorePosition !== null) {
+    const position = restorePosition
+    restorePosition = null
+    try { el.currentTime = position } catch {}
+  }
   if (el && Number.isFinite(el.duration) && el.duration > 0) {
     mediaDuration.value = el.duration
   }
@@ -247,13 +516,15 @@ const onLoaded = () => {
   if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
 }
 const onTimeUpdate = () => {
-  if (audioEl.value) currentTime.value = audioEl.value.currentTime
+  if (audioEl.value && !bufferPlayback) currentTime.value = audioEl.value.currentTime
 }
 
 // src 变化（如发送方从本地 blob 切到图床正式地址）时重置错误/进度，避免残留错误态锁死播放
 watch(
   () => props.src,
   () => {
+    finishPlayback()
+    restorePosition = null
     playRequest++
     audioEl.value?.pause()
     if (audioEl.value) releasePlayback(audioEl.value)
@@ -276,6 +547,13 @@ const seekByClientX = (clientX: number) => {
   if (!el || !track || !duration.value) return
   const rect = track.getBoundingClientRect()
   const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
+  if (bufferPlayback && voiceBuffer) {
+    stopBufferSource()
+    voiceOffset = ratio * voiceBuffer.duration
+    currentTime.value = voiceOffset
+    void playVoiceBuffer().catch(failPlayback)
+    return
+  }
   try {
     el.currentTime = ratio * duration.value
     currentTime.value = el.currentTime
@@ -285,6 +563,13 @@ const seekByClientX = (clientX: number) => {
 const seekBySeconds = (offset: number) => {
   const el = audioEl.value
   if (!el || !duration.value) return
+  if (bufferPlayback && voiceBuffer) {
+    stopBufferSource()
+    voiceOffset = Math.min(voiceBuffer.duration, Math.max(0, voiceOffset + offset))
+    currentTime.value = voiceOffset
+    void playVoiceBuffer().catch(failPlayback)
+    return
+  }
   try { el.currentTime = Math.min(duration.value, Math.max(0, el.currentTime + offset)) } catch {}
 }
 const onDragMove = (e: PointerEvent) => { if (isDragging.value) seekByClientX(e.clientX) }
@@ -297,6 +582,7 @@ const startDrag = (e: PointerEvent) => {
 }
 
 onBeforeUnmount(() => {
+  finishPlayback()
   playRequest++
   audioEl.value?.pause()
   durationRequest?.abort()
