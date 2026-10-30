@@ -96,7 +96,7 @@
         />
       </svg>
       <span>版本日志</span>
-      <span class="version-badge">v2.0.1</span>
+      <span class="version-badge">v2.1.0</span>
     </button>
   </div>
 
