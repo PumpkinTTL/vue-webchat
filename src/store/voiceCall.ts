@@ -567,10 +567,11 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   }
 
   /**
-   * 把远端音频接到播放链路
-   * iOS 走 <audio> 元素（最可靠），其他平台走 Web Audio（可调增益、可测电平）
+   * 把远端音频接到播放链路。
+   * 优先 Web Audio（让 iOS 系统录屏有机会收录对方声音），失败时自动回落 <audio>。
+   * <audio> 始终保留为后备，并在 AudioContext 暂停时自动接管。
    */
-  function attachRemoteAudio(stream: MediaStream, enhanced = !isIOSDevice() || remoteGainValue.value !== 1) {
+  function attachRemoteAudio(stream: MediaStream, enhanced = true) {
     remoteStream = stream
     remotePlayBlocked.value = false
     playRemoteViaElement(stream)
