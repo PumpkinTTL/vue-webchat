@@ -94,6 +94,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let micRecoveryPending = false
   let micRecoveryTimer: ReturnType<typeof setTimeout> | null = null
   let remoteAudioEl: HTMLAudioElement | null = null
+  let remoteElementPlayPending = false
+  let remoteElementPlayRequest = 0
   let remoteStream: MediaStream | null = null
   /** Web Audio 链路：用于可靠控制远端音量（Safari 对 audio.volume 支持不佳） */
   let audioCtx: AudioContext | null = null
@@ -139,6 +141,9 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   // ==================== 清理 ====================
 
   function cleanupPeer() {
+    // 关闭上下文也会触发 statechange；先清空流，防止清理过程中重新启用后备播放器。
+    remoteStream = null
+    elementPlayback.value = false
     processingRequest++
     sidetoneRequest++
     clearSidetoneFade()
@@ -198,12 +203,14 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     if (remoteAudioEl) {
       try {
         remoteAudioEl.muted = true
+        remoteAudioEl.pause()
         remoteAudioEl.srcObject = null
         remoteAudioEl.remove()
       } catch (e) {}
       remoteAudioEl = null
     }
-    remoteStream = null
+    remoteElementPlayRequest++
+    remoteElementPlayPending = false
     if (ringTimeoutTimer) {
       clearTimeout(ringTimeoutTimer)
       ringTimeoutTimer = null
@@ -518,7 +525,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
-  /** 用 <audio> 元素播放远端：iOS Safari 对 Web Audio 播放 WebRTC 流支持不稳 */
+  /** 仅在 Web Audio 不可用时启用原始 WebRTC 播放器。 */
   function playRemoteViaElement(stream: MediaStream) {
     if (!remoteAudioEl) {
       const el = document.createElement('audio')
@@ -526,40 +533,64 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       el.setAttribute('playsinline', 'true')
       el.style.display = 'none'
       el.addEventListener('playing', () => {
-        remotePlayBlocked.value = false
+        if (elementPlayback.value) remotePlayBlocked.value = false
       })
       el.addEventListener('pause', () => {
-        if (isActive.value && !speakerMuted.value) remotePlayBlocked.value = true
+        if (elementPlayback.value && isActive.value && !speakerMuted.value) remotePlayBlocked.value = true
       })
       document.body.appendChild(el)
       remoteAudioEl = el
     }
-    if (remoteAudioEl.srcObject !== stream) remoteAudioEl.srcObject = stream
+    if (remoteAudioEl.srcObject !== stream) {
+      remoteElementPlayRequest++
+      remoteElementPlayPending = false
+      remoteAudioEl.srcObject = stream
+    }
     remoteAudioEl.muted = speakerMuted.value
     try {
       remoteAudioEl.volume = Math.min(1, remoteGainValue.value)
     } catch (e) {
       // iOS 上 volume 只读，用系统音量控制
     }
-    remoteAudioEl.play().catch(() => {
-      remotePlayBlocked.value = true
-    })
     elementPlayback.value = true
     remoteLevelVisible.value = false
+    playRemoteElement()
+  }
+
+  function playRemoteElement() {
+    const el = remoteAudioEl
+    if (!el?.srcObject || !elementPlayback.value || !el.paused || remoteElementPlayPending) return
+    const request = ++remoteElementPlayRequest
+    remoteElementPlayPending = true
+    void el.play().then(() => {
+      if (request === remoteElementPlayRequest && elementPlayback.value) remotePlayBlocked.value = false
+    }).catch(() => {
+      if (request === remoteElementPlayRequest && elementPlayback.value) remotePlayBlocked.value = true
+    }).finally(() => {
+      if (request === remoteElementPlayRequest) remoteElementPlayPending = false
+    })
+  }
+
+  function detachRemoteElement() {
+    remoteElementPlayRequest++
+    remoteElementPlayPending = false
+    if (!remoteAudioEl?.srcObject) return
+    // muted 只改变音量，不能作为释放 WebRTC renderer 的手段；暂停并解绑该流。
+    remoteAudioEl.pause()
+    remoteAudioEl.srcObject = null
   }
 
   /** iOS 拦截自动播放后，由用户点按恢复 */
   async function resumeRemotePlayback() {
-    const el = remoteAudioEl
     const ctx = audioCtx
-    // 两条恢复都在点击同步阶段发起，避免 await 后丢失 Safari 的用户激活。
+    // 恢复在点击同步阶段发起；备用播放器只在实际接管时播放。
     const resume = ctx && ctx.state !== 'running' && ctx.state !== 'closed'
       ? ctx.resume().catch(() => {}) : Promise.resolve()
-    const playback = el?.play()
+    playRemoteElement()
     try {
-      await Promise.all([resume, playback])
+      await resume
       syncRemotePlaybackRoute()
-      remotePlayBlocked.value = false
+      if (!elementPlayback.value) remotePlayBlocked.value = false
       await recoverMicrophone()
     } catch (e) {
       remotePlayBlocked.value = true
@@ -568,19 +599,20 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
   /**
    * 把远端音频接到播放链路。
-   * 优先 Web Audio（让 iOS 系统录屏有机会收录对方声音），失败时自动回落 <audio>。
-   * <audio> 始终保留为后备，并在 AudioContext 暂停时自动接管。
+   * 优先由 Web Audio 独立输出，避免同时启动原生 WebRTC renderer。
+   * 这为 iOS 系统录屏提供普通音频输出路径；是否收录仍取决于系统版本和会话策略。
+   * AudioContext 中断或链路构建失败时再启用原生播放器。
    */
   function attachRemoteAudio(stream: MediaStream, enhanced = true) {
     remoteStream = stream
     remotePlayBlocked.value = false
-    playRemoteViaElement(stream)
     if (!enhanced) {
       for (const node of [remoteSource, remoteEQ, remoteGain, remoteLimiter, remoteLevelAnalyser, remoteLevelSink]) {
         try { node?.disconnect() } catch {}
       }
       remoteSource = null
       remoteGain = null
+      syncRemotePlaybackRoute()
       return
     }
     try {
@@ -645,8 +677,6 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
           remoteLevelSink.connect(audioCtx.destination)
         } catch (e) {}
       }
-      elementPlayback.value = false
-      remoteLevelVisible.value = true
       syncRemotePlaybackRoute()
     } catch (e) {
       for (const node of [remoteSource, remoteEQ, remoteGain, remoteLimiter, remoteLevelAnalyser, remoteLevelSink]) {
@@ -659,11 +689,16 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
   // iOS 增强链路中断时立即交回原生播放，电平表不决定发送音轨或播放是否存活。
   function syncRemotePlaybackRoute() {
-    if (!remoteAudioEl) return
+    if (!remoteStream) return
     const enhanced = !!remoteGain && audioCtx?.state === 'running'
-    remoteAudioEl.muted = speakerMuted.value || enhanced
     elementPlayback.value = !enhanced
     remoteLevelVisible.value = !!remoteLevelAnalyser && enhanced
+    if (enhanced) {
+      detachRemoteElement()
+      remotePlayBlocked.value = false
+    } else {
+      playRemoteViaElement(remoteStream)
+    }
   }
 
   function recoverAudio() {
@@ -762,6 +797,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     lines.push(`audioSession: ${audioSessionType()}`)
     lines.push(`audioCtx: ${audioCtx?.state || 'none'}`)
     lines.push(`playback: ${elementPlayback.value ? 'element' : 'webaudio'}`)
+    lines.push(`nativeRenderer: attached=${!!remoteAudioEl?.srcObject} paused=${remoteAudioEl?.paused ?? 'n/a'}`)
     lines.push(
       `level: local=${localLevel.value.toFixed(2)} remote=${remoteLevel.value.toFixed(2)}`
     )
@@ -813,8 +849,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     // 回退路径：audio 元素（只能 0~1，iOS 上 volume 只读）
     if (remoteAudioEl) {
       try {
-        remoteAudioEl.muted = speakerMuted.value || (!!remoteGain && audioCtx?.state === 'running')
-        if (!speakerMuted.value) remoteAudioEl.volume = Math.min(1, safe)
+        if (elementPlayback.value && !speakerMuted.value) remoteAudioEl.volume = Math.min(1, safe)
       } catch (e) {
         // iOS Safari 的 volume 只读，忽略
       }
