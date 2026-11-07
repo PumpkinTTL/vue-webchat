@@ -63,7 +63,7 @@ interface Props {
   intimacyColor: string
   timeLeft: number
   canCollect: boolean
-  currentUser?: User
+  currentUser?: User | null
   partner?: {
     name: string
     avatar?: string

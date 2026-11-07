@@ -34,7 +34,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, inject, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { EMOJI_CATEGORIES } from '@/utils/emojiData'
 
 const emit = defineEmits<{

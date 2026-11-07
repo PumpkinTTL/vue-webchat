@@ -198,7 +198,7 @@ interface Props {
   intimacyInfo: IntimacyInfo | null
   levels: IntimacyLevel[]
   interaction: InteractionState
-  currentUser?: User
+  currentUser?: User | null
   partner?: {
     name: string
     avatar?: string

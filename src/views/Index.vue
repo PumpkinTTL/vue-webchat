@@ -485,7 +485,7 @@ onMounted(async () => {
 
   wsStore.setOnAdminChanged(async (data) => {
     try {
-      if (data.action === 'messages' && data.room_id === currentRoom.value?.id) {
+      if (data.action === 'messages' && data.room_id != null && data.room_id === currentRoom.value?.id) {
         if (data.operation === 'messages.restore') {
           const result = await getMessageList(data.room_id, 1, 100)
           if (result.code === 0 && data.room_id === currentRoom.value?.id) {
@@ -638,7 +638,7 @@ onMounted(async () => {
   wsStore.setOnListenInvited((data) => listenStore.onInvited(data))
   wsStore.setOnListenStarted((data) => listenStore.onStarted(data))
   wsStore.setOnListenDeclined((data) => {
-    listenStore.onDeclined(data)
+    listenStore.onDeclined()
     message.info(`${data.by_nickname || '对方'}拒绝了一起听`)
   })
   wsStore.setOnListenSync((data) => listenStore.onSync(data))
@@ -711,7 +711,7 @@ watch(() => chatStore.currentRoom?.isLocked, (isLocked) => {
 })
 
 // 监听房间在线人数变化（统一处理在线人数更新、亲密度互动、羁绊通知）
-watch(() => wsStore.onlineCount, (count, oldCount) => {
+watch(() => wsStore.onlineCount, (count) => {
   if (currentRoom.value) {
     const previousOnline = currentRoom.value.onlineUsers
     currentRoom.value.onlineUsers = count

@@ -2,9 +2,9 @@
  * 亲密度系统状态管理
  */
 import { defineStore } from 'pinia'
-import { ref, computed, watch } from 'vue'
+import { ref, computed } from 'vue'
 import type { IntimacyLevel, IntimacyInfo, ExpTip, LevelUpData, InteractionState } from '@/types/intimacy'
-import { getIntimacyInfo, getLevels, collectInteractionExp } from '@/apis/intimacy'
+import { getIntimacyInfo, getLevels } from '@/apis/intimacy'
 
 export const useIntimacyStore = defineStore('intimacy', () => {
   // ==================== 状态 ====================

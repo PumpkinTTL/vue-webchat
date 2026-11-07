@@ -114,10 +114,8 @@ export const useListenStore = defineStore('listen', () => {
   }
 
   // ==================== 本地 -> 远程 ====================
-  let lastSyncSentAt = 0
   const sendSync = (position: number, playing: boolean) => {
     if (!active.value) return
-    lastSyncSentAt = Date.now()
     wsStore.listenSync(Math.max(0, position), playing)
   }
 
@@ -332,7 +330,7 @@ export const useListenStore = defineStore('listen', () => {
     startHeartbeat()
   }
 
-  function onDeclined(data: { by_user_id: number; by_nickname: string }) {
+  function onDeclined() {
     teardown('declined')
   }
 

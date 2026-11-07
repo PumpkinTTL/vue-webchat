@@ -496,7 +496,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
       content: string
       user_id: number
       nickname: string
-      message_type: string
+      message_type: number | string
       deleted?: boolean
     }
     intimacy?: IntimacyInfo

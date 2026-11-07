@@ -116,7 +116,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 
 interface User {
   nick_name: string
@@ -130,7 +130,7 @@ interface Partner {
 
 interface Props {
   visible: boolean
-  currentUser?: User
+  currentUser?: User | null
   partner?: Partner
   intimacyColor: string
   intimacyLevel: number

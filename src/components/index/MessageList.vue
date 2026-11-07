@@ -91,22 +91,7 @@ import { ref, onMounted, onUnmounted, nextTick } from 'vue'
 import { message as antMessage } from 'ant-design-vue'
 import MessageItem from './MessageItem.vue'
 import { useReadStatus } from '@/composables/useReadStatus'
-
-interface Message {
-  id: string | number
-  type: 'text' | 'image' | 'voice' | 'video' | 'file' | 'system'
-  text?: string
-  content?: string
-  time: Date | string
-  isOwn: boolean
-  sender?: {
-    id?: number
-    nickname: string
-    avatar?: string
-  }
-  animationKey?: string
-  replyTo?: any
-}
+import type { ChatMessageItem as Message } from '@/store/chat'
 
 interface Props {
   messages: Message[]

@@ -10,6 +10,7 @@ export interface ChatMessageItem {
   id: number | string
   type: 'text' | 'image' | 'voice' | 'video' | 'file' | 'audio' | 'system'
   text: string
+  content?: string
   time: Date
   isOwn: boolean
   sender?: {

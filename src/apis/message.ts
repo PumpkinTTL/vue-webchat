@@ -2,6 +2,7 @@
  * 消息相关 API
  */
 import request from '@/utils/request'
+import type { IntimacyInfo } from '@/types/intimacy'
 
 export interface Message {
   id: number | string
@@ -64,6 +65,11 @@ export interface MessageListResponse {
 export interface SendMessageResponse {
   code: number
   msg: string
+  message?: string
+  intimacy?: {
+    code: number
+    data: IntimacyInfo
+  }
   data: {
     id: number | string  // 后端返回的是 id，可能是数字或字符串
     type?: string
@@ -85,10 +91,10 @@ export interface SendMessageResponse {
     audioName?: string  // 音频文件名
     audio_name?: string // 备用字段
     content?: string    // 内容（可能包含图片/视频路径）
-    intimacy?: {
-      current_exp: number
-      current_level: number
-    }
+    fileName?: string   // 文件名
+    fileSize?: number   // 文件大小
+    fileExtension?: string // 文件扩展名
+    fileUrl?: string    // 文件URL
   }
 }
 
@@ -130,9 +136,6 @@ export function sendImageMessage(roomId: number, image: File) {
   const formData = new FormData()
   formData.append('room_id', String(roomId))
   formData.append('image', image)
-
-  for (let [key, value] of formData.entries()) {
-  }
 
   return request<SendMessageResponse>({
     url: '/message/sendImage',

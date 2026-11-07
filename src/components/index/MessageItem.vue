@@ -422,50 +422,9 @@ import { ref, computed } from 'vue'
 import { message as antMessage, Modal } from 'ant-design-vue'
 import { formatDuration } from '@/utils/video'
 import { separateTextAndUrls } from '@/utils/linkParser'
-import type { CallRecordInfo } from '@/types/websocket'
 import AudioPlayer from './AudioPlayer.vue'
 import { claimPlayback } from '@/utils/mediaPlayback'
-
-interface ReplyTo {
-  message_id: number
-  content: string
-  user_id: number
-  nickname: string
-  message_type: number | string
-  deleted?: boolean
-}
-
-interface Message {
-  id: string | number
-  type: 'text' | 'image' | 'voice' | 'video' | 'file' | 'audio' | 'system'
-  text?: string
-  content?: string
-  imageUrl?: string
-  fileName?: string
-  fileSize?: number
-  fileUrl?: string
-  videoUrl?: string
-  videoThumbnail?: string
-  videoDuration?: number
-  audioUrl?: string
-  audioDuration?: number
-  audioName?: string
-  call?: CallRecordInfo
-  time: Date | string
-  isOwn: boolean
-  sender?: {
-    id?: number
-    nickname: string
-    avatar?: string
-  }
-  username?: string
-  status?: 'sending' | 'sent' | 'delivered' | 'read' | 'failed'
-  readCount?: number
-  isNew?: boolean
-  replyTo?: ReplyTo
-  edited?: boolean
-  editedAt?: string
-}
+import type { ChatMessageItem as Message } from '@/store/chat'
 
 const props = defineProps<{
   message: Message

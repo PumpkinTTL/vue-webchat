@@ -22,10 +22,6 @@ service.interceptors.request.use(
       if (config.headers) {
         delete config.headers['Content-Type']
       }
-
-      // 打印FormData内容（调试用）
-      for (let [key, value] of config.data.entries()) {
-      }
     }
 
     // 暂时注释掉 Authorization header，只使用 Cookie 传递 token
