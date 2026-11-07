@@ -144,7 +144,7 @@ onMounted(() => {
   background: $primary-color;
   border-radius: 999px;
   // Springy animation curve
-  transition: all 0.5s cubic-bezier(0.34, 1.56, 0.64, 1); 
+  transition: width 0.5s cubic-bezier(0.34, 1.56, 0.64, 1), transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.5s cubic-bezier(0.34, 1.56, 0.64, 1); 
   z-index: 0;
   box-shadow: 0 4px 12px rgba($primary-color, 0.3);
 }
@@ -161,7 +161,7 @@ onMounted(() => {
   cursor: pointer;
   border-radius: 999px;
   color: $text-secondary;
-  transition: all 0.2s ease;
+  transition: color 0.2s ease, transform 0.2s ease;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
 
@@ -191,7 +191,7 @@ onMounted(() => {
     font-size: 11px;
     font-weight: 500;
     line-height: 1.2;
-    transition: all 0.3s ease;
+    transition: opacity 0.3s ease;
     opacity: 0.8;
   }
 
@@ -261,7 +261,7 @@ onMounted(() => {
 // Badge Animation
 .scale-fade-enter-active,
 .scale-fade-leave-active {
-  transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .scale-fade-enter-from,

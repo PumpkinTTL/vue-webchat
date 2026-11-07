@@ -858,8 +858,8 @@ html.dark-mode .glass-orb {
   justify-content: center;
   font-size: 16px;
   color: #666;
-  transition: all 0.3s ease;
-  
+  transition: background-color 0.3s ease, color 0.3s ease, transform 0.3s ease;
+
   &:hover {
     background: rgba(255, 255, 255, 1);
     color: #333;

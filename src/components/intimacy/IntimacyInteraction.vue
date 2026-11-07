@@ -169,7 +169,7 @@ const currentLoveMessage = computed(() => {
   background: color-mix(in srgb, var(--intimacy-color, #ec4899) 8%, transparent);
   border-radius: 12px;
   overflow: hidden;
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   
   // 1. 边框流光动画
   &::before {
@@ -279,7 +279,7 @@ const currentLoveMessage = computed(() => {
     0 4px 12px rgba(236, 72, 153, 0.3),
     0 0 0 3px rgba(236, 72, 153, 0.1);
   object-fit: cover;
-  transition: all 0.3s ease;
+  transition: border-color 0.3s ease;
 }
 
 .intimacy-user-avatar-placeholder {
@@ -421,14 +421,14 @@ const currentLoveMessage = computed(() => {
     0 2px 12px rgba(236, 72, 153, 0.25),
     0 0 0 4px var(--intimacy-bar-bg, rgba(255, 255, 255, 0.9));
   z-index: 3;
-  transition: all 0.3s ease;
+  transition: box-shadow 0.3s ease;
 }
 
 .intimacy-center-heart i,
 .intimacy-center-heart svg {
   font-size: 14px;
   color: var(--intimacy-color, #ec4899);
-  transition: all 0.3s ease;
+  transition: color 0.3s ease;
 }
 
 .intimacy-progress-section.active .intimacy-center-heart {

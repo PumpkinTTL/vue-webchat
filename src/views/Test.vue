@@ -121,7 +121,7 @@ onMounted(() => {
   box-shadow: $box-shadow-xl;
   border: 1px solid $border-light;
   margin-bottom: 40px;
-  transition: all 0.3s ease;
+  transition: background-color 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
   
   .dark-mode & {
     background: $bg-color-elevated-dark;

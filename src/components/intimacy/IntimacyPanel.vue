@@ -250,7 +250,7 @@ const showBondEffect = ref(localStorage.getItem('intimacy_show_bond_effect') !==
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
   font-size: 14px;
   display: flex;
   align-items: center;
@@ -391,7 +391,7 @@ const showBondEffect = ref(localStorage.getItem('intimacy_show_bond_effect') !==
     inset 0 0 8px color-mix(in srgb, var(--neon-color, #ec4899) 30%, transparent),
     inset 0 0 15px color-mix(in srgb, var(--neon-color, #ec4899) 15%, transparent);
   animation: badge-float 3s ease-in-out infinite, neon-glow-pulse 2s ease-in-out infinite;
-  transition: all 0.3s ease;
+  transition: background-color 0.3s ease, border-color 0.3s ease, color 0.3s ease, text-shadow 0.3s ease, box-shadow 0.3s ease;
 }
 
 @keyframes neon-glow-pulse {
@@ -805,7 +805,7 @@ const showBondEffect = ref(localStorage.getItem('intimacy_show_bond_effect') !==
   padding: 12px 16px;
   background: color-mix(in srgb, var(--intimacy-color, #ec4899) 8%, transparent);
   border-radius: 12px;
-  transition: all 0.3s ease;
+  transition: background-color 0.3s ease;
   position: relative;
   overflow: hidden;
   

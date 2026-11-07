@@ -983,7 +983,7 @@ watch(
   font-weight: $font-weight-medium;
   cursor: pointer;
   white-space: nowrap;
-  transition: all $transition-fast;
+  transition: opacity $transition-fast, background-color $transition-fast, border-color $transition-fast, color $transition-fast;
 
   &:disabled {
     opacity: 0.55;
@@ -1029,7 +1029,7 @@ watch(
   font-size: $font-size-xs;
   font-weight: $font-weight-medium;
   cursor: pointer;
-  transition: all $transition-fast;
+  transition: border-color $transition-fast, color $transition-fast, background-color $transition-fast;
 
   &:hover {
     border-color: $primary-light;
@@ -1080,7 +1080,7 @@ watch(
   background: $bg-color-elevated;
   text-align: left;
   cursor: pointer;
-  transition: all $transition-fast;
+  transition: border-color $transition-fast, box-shadow $transition-fast;
 
   &:hover {
     border-color: rgba($primary-color, 0.35);
@@ -1226,7 +1226,7 @@ watch(
   background: $bg-color-page;
   padding: 0;
   cursor: pointer;
-  transition: all $transition-fast;
+  transition: border-color $transition-fast, box-shadow $transition-fast;
 
   img {
     width: 100%;
@@ -1300,7 +1300,7 @@ watch(
   background: $bg-color-elevated;
   text-align: left;
   cursor: pointer;
-  transition: all $transition-fast;
+  transition: border-color $transition-fast, box-shadow $transition-fast;
 
   &:hover {
     border-color: rgba($primary-color, 0.35);
@@ -1358,7 +1358,7 @@ watch(
   font-family: $font-family-body;
   font-size: $font-size-sm;
   cursor: pointer;
-  transition: all $transition-fast;
+  transition: border-color $transition-fast, color $transition-fast, opacity $transition-fast;
 
   &:hover:not(:disabled) {
     border-color: $primary-color;

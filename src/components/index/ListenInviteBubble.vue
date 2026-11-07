@@ -111,7 +111,7 @@ const cancel = () => listenStore.cancelPending()
 }
 
 .listen-pop-enter-active,
-.listen-pop-leave-active { transition: all 0.22s ease; }
+.listen-pop-leave-active { transition: opacity 0.22s ease, transform 0.22s ease; }
 .listen-pop-enter-from,
 .listen-pop-leave-to { opacity: 0; transform: translateY(8px); }
 

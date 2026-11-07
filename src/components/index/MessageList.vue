@@ -624,7 +624,7 @@ defineExpose({ scrollToBottom, scrollToBottomWithHistory, scrollToMessage, obser
   cursor: pointer;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
   z-index: 100;
-  transition: all 0.2s ease;
+  transition: transform 0.2s ease, bottom 0.2s ease;
   backdrop-filter: blur(10px);
 
   svg {
@@ -675,7 +675,7 @@ html.dark-mode .scroll-to-bottom {
   cursor: pointer;
   box-shadow: 0 4px 12px rgba(139, 92, 246, 0.15);
   z-index: 100;
-  transition: all 0.2s ease;
+  transition: transform 0.2s ease, bottom 0.2s ease;
   backdrop-filter: blur(10px);
 
   svg {
@@ -722,7 +722,7 @@ html.dark-mode .scroll-to-bottom {
     border-radius: 50%;
     opacity: 0;
     transform: scale(0.8);
-    transition: all 0.2s ease;
+    transition: opacity 0.2s ease, transform 0.2s ease, background-color 0.2s ease;
 
     svg {
       width: 10px;
@@ -769,7 +769,7 @@ html.dark-mode .back-to-history {
 // 过渡动画
 .fade-scale-enter-active,
 .fade-scale-leave-active {
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: opacity 0.3s cubic-bezier(0.4, 0, 0.2, 1), transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .fade-scale-enter-from {
@@ -795,7 +795,7 @@ html.dark-mode .back-to-history {
 
 .slide-up-enter-active,
 .slide-up-leave-active {
-  transition: all 0.2s ease;
+  transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
 .slide-up-enter-from,

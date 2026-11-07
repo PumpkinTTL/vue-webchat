@@ -492,7 +492,7 @@ const handleLogout = () => {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  transition: all $transition-fast;
+  transition: background-color $transition-fast, color $transition-fast, transform $transition-fast;
 
   svg {
     width: 20px;
@@ -528,7 +528,7 @@ const handleLogout = () => {
   font-size: $font-size-sm;
   font-weight: $font-weight-medium;
   cursor: pointer;
-  transition: all $transition-base;
+  transition: background-color $transition-base, color $transition-base, transform $transition-base;
   position: relative;
 
   &::before {
@@ -561,7 +561,7 @@ const handleLogout = () => {
     font-size: $font-size-xs;
     font-weight: $font-weight-semibold;
     font-family: "Consolas", "Monaco", monospace;
-    transition: all $transition-base;
+    transition: background-color $transition-base, color $transition-base;
   }
 
   &:hover {

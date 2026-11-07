@@ -199,7 +199,7 @@ const isPrivateBadgeLit = computed(() => {
   overflow: visible;
   text-overflow: ellipsis;
   flex-shrink: 0;
-  transition: all 0.3s ease;
+  transition: color 0.3s ease;
   position: relative;
 }
 
@@ -357,7 +357,7 @@ const isPrivateBadgeLit = computed(() => {
   border: 1px solid rgba($success-color, 0.2);
   position: relative;
   overflow: visible;
-  transition: all 0.3s ease;
+  transition: background-color 0.3s ease, border-color 0.3s ease, transform 0.3s ease;
   &:hover {
     background: rgba($success-color, 0.15);
     border-color: rgba($success-color, 0.3);
@@ -394,7 +394,7 @@ const isPrivateBadgeLit = computed(() => {
   border: 1px solid rgba($text-tertiary, 0.2);
   position: relative;
   overflow: hidden;
-  transition: all 0.3s ease;
+  transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease, transform 0.3s ease;
 
   &.ws-connected {
     background: rgba($primary-color, 0.1);
@@ -498,13 +498,13 @@ const isPrivateBadgeLit = computed(() => {
   background: rgba($text-tertiary, 0.1);
   color: $text-tertiary;
   border: 1px solid rgba($text-tertiary, 0.2);
-  transition: all 0.3s;
+  transition: background-color 0.3s, border-color 0.3s, transform 0.3s;
   cursor: pointer;
   position: relative;
   overflow: hidden;
 
   svg {
-    transition: all 0.3s;
+    transition: color 0.3s;
     position: relative;
     z-index: 2;
   }
@@ -1074,7 +1074,7 @@ const isPrivateBadgeLit = computed(() => {
 // 徽章过渡动画
 .badges-fade-enter-active,
 .badges-fade-leave-active {
-  transition: all 0.3s ease;
+  transition: opacity 0.3s ease, transform 0.3s ease;
 }
 
 .badges-fade-enter-from,
@@ -1086,7 +1086,7 @@ const isPrivateBadgeLit = computed(() => {
 // 正在输入过渡动画
 .typing-fade-enter-active,
 .typing-fade-leave-active {
-  transition: all 0.2s ease;
+  transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
 .typing-fade-enter-from,

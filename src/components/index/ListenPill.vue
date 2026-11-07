@@ -314,10 +314,10 @@ onBeforeUnmount(() => {
 }
 
 // 动效
-.lp-pop-enter-active, .lp-pop-leave-active { transition: all 0.22s ease; }
+.lp-pop-enter-active, .lp-pop-leave-active { transition: opacity 0.22s ease, transform 0.22s ease; }
 .lp-pop-enter-from, .lp-pop-leave-to { opacity: 0; transform: translateY(12px) scale(0.96); }
 
-.lp-expand-enter-active, .lp-expand-leave-active { transition: all 0.2s ease; }
+.lp-expand-enter-active, .lp-expand-leave-active { transition: opacity 0.2s ease, transform 0.2s ease; }
 .lp-expand-enter-from, .lp-expand-leave-to { opacity: 0; transform: translateY(-4px); }
 
 // 移动端：贴底全宽

@@ -3222,7 +3222,7 @@ html.dark-mode .chat-app {
   cursor: pointer;
   box-shadow: $box-shadow-lg;
   z-index: 100;
-  transition: all $transition-base;
+  transition: background-color $transition-base, color $transition-base, transform $transition-base, box-shadow $transition-base;
   white-space: nowrap;
 
   svg {
@@ -3250,7 +3250,7 @@ html.dark-mode .chat-app {
 // 新消息提示动画
 .new-msg-fade-enter-active,
 .new-msg-fade-leave-active {
-  transition: all 0.3s ease;
+  transition: opacity 0.3s ease, transform 0.3s ease;
 }
 
 .new-msg-fade-enter-from {

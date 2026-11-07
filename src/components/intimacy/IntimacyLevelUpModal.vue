@@ -492,7 +492,7 @@ function handleClose() {
   box-shadow: 
     0 8px 24px color-mix(in srgb, var(--intimacy-color, #ec4899) 40%, transparent),
     0 0 30px color-mix(in srgb, var(--intimacy-color, #ec4899) 20%, transparent);
-  transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
   
   &::before {
     content: '';
@@ -550,18 +550,18 @@ function handleClose() {
 
 // 过渡动画
 .modal-fade-enter-active {
-  transition: all 0.4s ease;
-  
+  transition: opacity 0.4s ease;
+
   .level-up-modal {
-    transition: all 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
+    transition: transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
   }
 }
 
 .modal-fade-leave-active {
-  transition: all 0.3s ease;
-  
+  transition: opacity 0.3s ease;
+
   .level-up-modal {
-    transition: all 0.3s ease;
+    transition: transform 0.3s ease, opacity 0.3s ease;
   }
 }
 

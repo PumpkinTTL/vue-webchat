@@ -236,7 +236,7 @@ const getCategoryType = (category: string): string => {
   z-index: 2;
   flex-shrink: 0;
   box-shadow: 0 0 0 3px rgba($primary-color, 0.1);
-  transition: all 0.2s ease;
+  transition: box-shadow 0.2s ease;
   
   .node-icon {
     color: white;
@@ -342,7 +342,7 @@ const getCategoryType = (category: string): string => {
     rgba($primary-light, 0.01) 100%
   ); // 更淡的渐变
   border-bottom: 1px solid $border-light;
-  transition: all 0.2s ease;
+  transition: border-color 0.2s ease;
 }
 
 .version-info {
@@ -394,7 +394,7 @@ const getCategoryType = (category: string): string => {
   background: rgba($primary-color, 0.08);
   border: 1px solid rgba($primary-color, 0.15);
   border-radius: 4px;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
   white-space: nowrap;
   flex-shrink: 0;
   

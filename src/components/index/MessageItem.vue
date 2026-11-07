@@ -1298,7 +1298,7 @@ html.dark-mode {
   align-items: center;
   justify-content: center;
   position: relative;
-  transition: all $transition-base;
+  transition: background-color $transition-base, border-color $transition-base;
 }
 
 .video-upload-content {
@@ -1316,7 +1316,7 @@ html.dark-mode {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all $transition-base;
+  transition: background-color $transition-base;
 
   svg {
     width: 28px;

@@ -149,7 +149,7 @@ const handleSelectEmoji = (emoji: string) => {
   font-weight: $font-weight-medium;
   white-space: nowrap;
   cursor: pointer;
-  transition: all $transition-base ease;
+  transition: color $transition-base ease, background-color $transition-base ease, transform $transition-base ease;
 
   &:hover {
     color: $text-primary;
@@ -233,7 +233,7 @@ const handleSelectEmoji = (emoji: string) => {
   border: 1px solid transparent;
   border-radius: $border-radius-sm;
   cursor: pointer;
-  transition: all $transition-base ease;
+  transition: background-color $transition-base ease, border-color $transition-base ease, transform $transition-base ease;
 
   &:hover {
     background: rgba($primary-color, 0.08);
@@ -268,7 +268,7 @@ const handleSelectEmoji = (emoji: string) => {
   border: none;
   border-radius: 50%;
   cursor: pointer;
-  transition: all $transition-base ease;
+  transition: background-color $transition-base ease, color $transition-base ease, transform $transition-base ease;
   z-index: 1;
 
   svg {

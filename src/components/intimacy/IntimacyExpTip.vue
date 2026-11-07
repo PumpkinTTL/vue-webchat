@@ -88,7 +88,7 @@ function getTypeText(type: string): string {
 }
 
 .exp-tip {
-  transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: opacity 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .exp-tip-inner {
@@ -156,7 +156,7 @@ function getTypeText(type: string): string {
 
 // 移动动画
 .exp-tip-move {
-  transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 @keyframes slideInDown {
