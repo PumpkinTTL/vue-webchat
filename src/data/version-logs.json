@@ -1,9 +1,49 @@
 {
   "versions": [
     {
+      "version": "2.1.4",
+      "date": "2026-10-31",
+      "isCurrent": true,
+      "features": {
+        "修复": [
+          "<strong>通话声音中断</strong> - 修复 iPhone 通话中声音突然消失、无法自动恢复的问题",
+          "<strong>录屏收录</strong> - 改善通话时系统录屏收录对方声音的效果",
+          "<strong>语音消息播放</strong> - 修复未点开播放就显示缓冲动画的问题"
+        ]
+      }
+    },
+    {
+      "version": "2.1.3",
+      "date": "2026-10-30",
+      "isCurrent": false,
+      "features": {
+        "修复": [
+          "<strong>通话声音恢复</strong> - 修复通话中切换前后台、被来电打断后声音无法自动恢复的问题",
+          "<strong>接通稳定性</strong> - 修复偶发接通后无声、需要重新呼叫的问题",
+          "<strong>语音消息播放</strong> - 修复语音消息播放中断后无法继续的问题"
+        ],
+        "优化": [
+          "<strong>通话设置</strong> - 通话中的声音选项调整更顺手"
+        ]
+      }
+    },
+    {
+      "version": "2.1.2",
+      "date": "2026-10-30",
+      "isCurrent": false,
+      "features": {
+        "修复": [
+          "<strong>通话接通没声音</strong> - 修复 iPhone 上接听后双方听不到声音、需要重拨的问题",
+          "<strong>通话中途失声</strong> - 修复通话中切到后台、来电打断后恢复不了声音的问题",
+          "<strong>接听延迟</strong> - 接听响应更快，等待时间明显缩短",
+          "<strong>声音输出切换</strong> - 修复外放与耳机切换后声音消失的问题"
+        ]
+      }
+    },
+    {
       "version": "2.1.1",
       "date": "2026-10-30",
-      "isCurrent": true,
+      "isCurrent": false,
       "features": {
         "优化": [
           "<strong>语音消息播放</strong> - 播放被系统打断、来电或切换页面后可自动恢复，不用再手动点一次",
