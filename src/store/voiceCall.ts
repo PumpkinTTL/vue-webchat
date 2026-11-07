@@ -3,6 +3,8 @@ import { ref, computed } from 'vue'
 import { message } from 'ant-design-vue'
 import { useWebSocketStore } from '@/store/websocket'
 import { collectMicDiagnostic, reportMicDiagnostic } from '@/utils/micDiagnostics'
+import { createLiveMediaPlayback, supportsLosslessMediaPlayback } from '@/utils/liveMediaPlayback'
+import type { LiveMediaPlayback } from '@/utils/liveMediaPlayback'
 import {
   audioSessionType,
   isIOSDevice,
@@ -25,6 +27,11 @@ export type CallState = 'idle' | 'calling' | 'ringing' | 'connecting' | 'active'
 export type CaptureProcessingKey = 'noiseSuppression' | 'echoCancellation' | 'autoGainControl'
 export type CaptureProcessingMode = 'default' | 'on' | 'off'
 export type SidetoneTone = 'natural' | 'warm'
+interface VoiceSignalPayload {
+  type: 'offer' | 'answer' | 'candidate'
+  sdp?: RTCSessionDescriptionInit
+  candidate?: RTCIceCandidateInit
+}
 const CAPTURE_PROCESSING_KEYS: CaptureProcessingKey[] = ['noiseSuppression', 'echoCancellation', 'autoGainControl']
 const defaultCaptureModes = (): Record<CaptureProcessingKey, CaptureProcessingMode> => ({
   noiseSuppression: 'default', echoCancellation: 'default', autoGainControl: 'default',
@@ -86,12 +93,20 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   const remoteLevel = ref(0)
   /** 远端电平是否可测量（只有 Web Audio 播放链路能测） */
   const remoteLevelVisible = ref(false)
-  /** 是否用 <audio> 元素播放远端（iOS 走这条，音量交给系统） */
+  /** 增强链路不可用时使用系统播放器，音量交给系统。 */
   const elementPlayback = ref(false)
   /** iOS 可能拦截远端自动播放，置 true 后由用户点一下恢复 */
   const remotePlayBlocked = ref(false)
+  const supportsMediaPlayback = isIOSDevice() && supportsLosslessMediaPlayback()
+  // 内部自动处理，只允许无损封装；不改变采集约束和声音效果，也不暴露产品开关。
+  let useMediaPlayback = supportsMediaPlayback
+  let mediaPlaybackActive = false
 
   let pc: RTCPeerConnection | null = null
+  let callGeneration = 0
+  let signalChain: Promise<void> = Promise.resolve()
+  let pendingCandidates: RTCIceCandidateInit[] = []
+  let acceptingCall = false
   let localStream: MediaStream | null = null
   let micRequestPending = false
   let micRecoveryPending = false
@@ -99,6 +114,9 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let remoteAudioEl: HTMLAudioElement | null = null
   let remoteElementPlayPending = false
   let remoteElementPlayRequest = 0
+  let remoteFallbackTimer: ReturnType<typeof setTimeout> | null = null
+  let audioRecoveryTimer: ReturnType<typeof setTimeout> | null = null
+  let audioRebuildAttempted = false
   let remoteStream: MediaStream | null = null
   /** Web Audio 链路：用于可靠控制远端音量（Safari 对 audio.volume 支持不佳） */
   let audioCtx: AudioContext | null = null
@@ -106,6 +124,10 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let remoteGain: GainNode | null = null
   /** 限幅器：增益放大后防削波 */
   let remoteLimiter: DynamicsCompressorNode | null = null
+  let remoteDirectGain: GainNode | null = null
+  let remoteMediaOutput: MediaStreamAudioDestinationNode | null = null
+  let liveMediaPlayback: LiveMediaPlayback | null = null
+  let mediaPlaybackRequest = 0
   /** 人声增强 EQ */
   let remoteEQ: BiquadFilterNode | null = null
   /** 麦克风电平表节点（analyser 经 0 增益接 destination 才会被持续采样） */
@@ -144,9 +166,17 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   // ==================== 清理 ====================
 
   function cleanupPeer() {
+    callGeneration++
+    signalChain = Promise.resolve()
+    pendingCandidates = []
+    acceptingCall = false
+    audioRebuildAttempted = false
+    if (remoteFallbackTimer) { clearTimeout(remoteFallbackTimer); remoteFallbackTimer = null }
+    if (audioRecoveryTimer) { clearTimeout(audioRecoveryTimer); audioRecoveryTimer = null }
     // 关闭上下文也会触发 statechange；先清空流，防止清理过程中重新启用后备播放器。
     remoteStream = null
     elementPlayback.value = false
+    releaseMediaPlayback()
     processingRequest++
     sidetoneRequest++
     clearSidetoneFade()
@@ -181,6 +211,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     } catch (e) {}
     try {
       remoteLimiter?.disconnect()
+      remoteDirectGain?.disconnect()
     } catch (e) {}
     try {
       remoteEQ?.disconnect()
@@ -193,15 +224,18 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     remoteSource = null
     remoteGain = null
     remoteLimiter = null
+    remoteDirectGain = null
     remoteEQ = null
     sidetoneSource = null
     sidetoneGain = null
     sidetoneEffects = []
     if (audioCtx) {
-      try {
-        audioCtx.close()
-      } catch (e) {}
+      const context = audioCtx
       audioCtx = null
+      context.onstatechange = null
+      try {
+        void context.close().catch(() => {})
+      } catch (e) {}
     }
     if (remoteAudioEl) {
       try {
@@ -243,6 +277,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     sidetoneVolume.value = 0.35
     sidetoneTone.value = 'natural'
     voiceEnhancement.value = true
+    useMediaPlayback = supportsMediaPlayback
     captureModes.value = defaultCaptureModes()
     captureSettings.value = {}
     captureCapabilities.value = {}
@@ -350,6 +385,16 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       throw new Error('正在申请麦克风，请稍候')
     }
     micRequestPending = true
+    const generation = callGeneration
+    const adoptMic = (req: { stream: MediaStream; boosted: boolean }) => {
+      if (generation !== callGeneration) {
+        req.stream.getTracks().forEach((track) => track.stop())
+        restoreAudioSession(req.boosted)
+        throw new Error('通话已取消')
+      }
+      micSessionBoosted = req.boosted
+      return req.stream
+    }
 
     const ua = navigator.userAgent || ''
     const inApp = /MicroMessenger|QQ\/|Weibo|AlipayClient|Qoder|Electron/i.test(ua)
@@ -416,16 +461,15 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
       try {
         const req = await requestMicStream(firstConstraints)
-        localStream = req.stream
-        micSessionBoosted = req.boosted
+        localStream = adoptMic(req)
       } catch (e: any) {
+        if (generation !== callGeneration) throw e
         if (e?.name === 'NotAllowedError' || e?.name === 'SecurityError') {
           throw new Error(describeError(e))
         }
         try {
           const retry = await requestMicStream(isIOS ? fullConstraints : { audio: true, video: false })
-          localStream = retry.stream
-          micSessionBoosted = retry.boosted
+          localStream = adoptMic(retry)
         } catch (e2: any) {
           void collectMicDiagnostic('voice-call-getUserMedia-failed', e2 || e, {
             inIframe,
@@ -447,6 +491,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       if (track) {
         inputLabel.value = track.label || '默认麦克风'
         await initializeCaptureProcessing(track)
+        if (generation !== callGeneration) throw new Error('通话已取消')
         watchMicTrack(track)
       }
       void collectMicDiagnostic('voice-call-request-success', undefined, {
@@ -528,7 +573,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
-  /** 仅在 Web Audio 不可用时启用原始 WebRTC 播放器。 */
+  /** 增强链路不可用时使用系统媒体播放，不改变麦克风处理设置。 */
   function playRemoteViaElement(stream: MediaStream) {
     if (!remoteAudioEl) {
       const el = document.createElement('audio')
@@ -540,6 +585,9 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       })
       el.addEventListener('pause', () => {
         if (elementPlayback.value && isActive.value && !speakerMuted.value) remotePlayBlocked.value = true
+      })
+      el.addEventListener('error', () => {
+        if (elementPlayback.value) remotePlayBlocked.value = true
       })
       document.body.appendChild(el)
       remoteAudioEl = el
@@ -566,11 +614,14 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     const request = ++remoteElementPlayRequest
     remoteElementPlayPending = true
     void el.play().then(() => {
-      if (request === remoteElementPlayRequest && elementPlayback.value) remotePlayBlocked.value = false
+      if (request === remoteElementPlayRequest) remotePlayBlocked.value = false
     }).catch(() => {
-      if (request === remoteElementPlayRequest && elementPlayback.value) remotePlayBlocked.value = true
+      if (request !== remoteElementPlayRequest) return
+      if (elementPlayback.value) remotePlayBlocked.value = true
     }).finally(() => {
-      if (request === remoteElementPlayRequest) remoteElementPlayPending = false
+      if (request === remoteElementPlayRequest) {
+        remoteElementPlayPending = false
+      }
     })
   }
 
@@ -581,6 +632,43 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     // muted 只改变音量，不能作为释放 WebRTC renderer 的手段；暂停并解绑该流。
     remoteAudioEl.pause()
     remoteAudioEl.srcObject = null
+  }
+
+  function releaseMediaPlayback() {
+    mediaPlaybackRequest++
+    liveMediaPlayback?.stop()
+    liveMediaPlayback = null
+    mediaPlaybackActive = false
+    if (remoteDirectGain) remoteDirectGain.gain.value = 1
+    if (remoteMediaOutput) {
+      try { remoteLimiter?.disconnect(remoteMediaOutput) } catch {}
+      remoteMediaOutput.stream.getTracks().forEach((track) => track.stop())
+      remoteMediaOutput = null
+    }
+  }
+
+  function startMediaPlayback() {
+    if (liveMediaPlayback || !useMediaPlayback || !remoteLimiter || !audioCtx || audioCtx.state !== 'running') return
+    const request = ++mediaPlaybackRequest
+    const context = audioCtx
+    const failed = (error?: unknown) => {
+      if (request !== mediaPlaybackRequest) return
+      releaseMediaPlayback()
+      useMediaPlayback = false
+      void reportMicDiagnostic('voice-call-live-media-failed', `context=${context.state}`, error)
+    }
+    try {
+      remoteMediaOutput = context.createMediaStreamDestination()
+      remoteLimiter.connect(remoteMediaOutput)
+      liveMediaPlayback = createLiveMediaPlayback(remoteMediaOutput.stream, () => {
+        if (request !== mediaPlaybackRequest || audioCtx !== context || context.state !== 'running') return
+        // 媒体时钟实际推进后才接管，启动期间继续实时播放，不以静音等待缓冲。
+        mediaPlaybackActive = true
+        if (remoteDirectGain) remoteDirectGain.gain.value = 0
+        scheduleAudioStats()
+      }, failed)
+      liveMediaPlayback.setMuted(speakerMuted.value)
+    } catch (error) { failed(error) }
   }
 
   /** iOS 拦截自动播放后，由用户点按恢复 */
@@ -602,22 +690,13 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
   /**
    * 把远端音频接到播放链路。
-   * 优先由 Web Audio 独立输出，避免同时启动原生 WebRTC renderer。
-   * 这为 iOS 系统录屏提供普通音频输出路径；是否收录仍取决于系统版本和会话策略。
+   * 使用 Web Audio 保留增益、人声增强与电平表。
    * AudioContext 中断或链路构建失败时再启用原生播放器。
    */
-  function attachRemoteAudio(stream: MediaStream, enhanced = true) {
+  function attachRemoteAudio(stream: MediaStream) {
     remoteStream = stream
     remotePlayBlocked.value = false
-    if (!enhanced) {
-      for (const node of [remoteSource, remoteEQ, remoteGain, remoteLimiter, remoteLevelAnalyser, remoteLevelSink]) {
-        try { node?.disconnect() } catch {}
-      }
-      remoteSource = null
-      remoteGain = null
-      syncRemotePlaybackRoute()
-      return
-    }
+    releaseMediaPlayback()
     try {
       if (!audioCtx) void ensureAudioContext()
       if (!audioCtx) {
@@ -632,6 +711,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         remoteEQ?.disconnect()
         remoteGain?.disconnect()
         remoteLimiter?.disconnect()
+        remoteDirectGain?.disconnect()
         remoteLevelAnalyser?.disconnect()
         remoteLevelSink?.disconnect()
       } catch (e) {}
@@ -663,7 +743,10 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       remoteSource.connect(remoteEQ)
       remoteEQ.connect(remoteGain)
       remoteGain.connect(remoteLimiter)
-      remoteLimiter.connect(audioCtx.destination)
+      remoteDirectGain = audioCtx.createGain()
+      remoteDirectGain.gain.value = 1
+      remoteLimiter.connect(remoteDirectGain)
+      remoteDirectGain.connect(audioCtx.destination)
 
       // 电平表分支：analyser 经 0 增益接 destination，保证持续被采样
       if (!remoteLevelAnalyser) {
@@ -682,30 +765,76 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       }
       syncRemotePlaybackRoute()
     } catch (e) {
-      for (const node of [remoteSource, remoteEQ, remoteGain, remoteLimiter, remoteLevelAnalyser, remoteLevelSink]) {
+      releaseMediaPlayback()
+      for (const node of [remoteSource, remoteEQ, remoteGain, remoteLimiter, remoteDirectGain, remoteLevelAnalyser, remoteLevelSink]) {
         try { node?.disconnect() } catch {}
       }
       remoteGain = null
+      remoteDirectGain = null
       playRemoteViaElement(stream)
     }
   }
 
-  // iOS 增强链路中断时立即交回原生播放，电平表不决定发送音轨或播放是否存活。
+  // 中断恢复只改变本地播放，不操作发送音轨。
   function syncRemotePlaybackRoute() {
     if (!remoteStream) return
     const enhanced = !!remoteGain && audioCtx?.state === 'running'
     elementPlayback.value = !enhanced
     remoteLevelVisible.value = !!remoteLevelAnalyser && enhanced
     if (enhanced) {
+      if (remoteFallbackTimer) { clearTimeout(remoteFallbackTimer); remoteFallbackTimer = null }
       detachRemoteElement()
       remotePlayBlocked.value = false
+      if (useMediaPlayback) startMediaPlayback()
+      liveMediaPlayback?.setMuted(speakerMuted.value)
     } else {
-      playRemoteViaElement(remoteStream)
+      releaseMediaPlayback()
+      if (isIOSDevice() && remoteGain) {
+        // 控制中心/录屏会短暂中断输出；不要在这个瞬间切进原始 WebRTC renderer。
+        if (!remoteFallbackTimer) {
+          remoteFallbackTimer = setTimeout(() => {
+            remoteFallbackTimer = null
+            if (!remoteStream || (remoteGain && audioCtx?.state === 'running')) return
+            if (document.visibilityState === 'hidden' || isAudioSessionInterrupted()) return
+            playRemoteViaElement(remoteStream)
+          }, 750)
+        }
+      } else playRemoteViaElement(remoteStream)
     }
   }
 
   function recoverAudio() {
     if (!isBusy.value || document.visibilityState === 'hidden' || isAudioSessionInterrupted()) return
+    const context = audioCtx
+    const generation = callGeneration
+    if (remoteStream && context && context.state !== 'running' && !audioRecoveryTimer && !audioRebuildAttempted) {
+      // resume 在 Safari 可能永不 resolve；仅重建播放图，不碰正在正常发送的麦克风/PeerConnection。
+      audioRecoveryTimer = setTimeout(() => {
+        audioRecoveryTimer = null
+        if (generation !== callGeneration || audioCtx !== context || context.state === 'running'
+          || !remoteStream || document.visibilityState === 'hidden' || isAudioSessionInterrupted()) return
+        const stream = remoteStream
+        audioRebuildAttempted = true
+        stopLevelLoop()
+        sidetoneRequest++
+        releaseSidetoneGraph(false)
+        releaseMediaPlayback()
+        for (const node of [remoteSource, remoteEQ, remoteGain, remoteLimiter, remoteDirectGain]) { try { node?.disconnect() } catch {} }
+        remoteSource = null
+        remoteEQ = null
+        remoteGain = null
+        remoteLimiter = null
+        remoteDirectGain = null
+        context.onstatechange = null
+        audioCtx = null
+        void context.close().catch(() => {})
+        void ensureAudioContext()
+        attachRemoteAudio(stream)
+        startLevelLoop()
+        if (sidetone.value) void startSidetoneGraph()
+        scheduleAudioStats()
+      }, 1500)
+    }
     void ensureAudioContext().then(syncRemotePlaybackRoute)
     if (remoteAudioEl?.paused) void resumeRemotePlayback()
     else void recoverMicrophone()
@@ -799,7 +928,10 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     const lines: string[] = []
     lines.push(`audioSession: ${audioSessionType()}`)
     lines.push(`audioCtx: ${audioCtx?.state || 'none'}`)
-    lines.push(`playback: ${elementPlayback.value ? 'element' : 'webaudio'}`)
+    lines.push(`audioSessionState: ${(navigator as any).audioSession?.state || 'n/a'}`)
+    lines.push(`audioClock: ${audioCtx?.currentTime ?? 'n/a'} rate=${audioCtx?.sampleRate ?? 'n/a'} baseLatency=${audioCtx?.baseLatency ?? 'n/a'} outputLatency=${audioCtx?.outputLatency ?? 'n/a'}`)
+    lines.push(`playback: ${mediaPlaybackActive ? 'media-file' : elementPlayback.value ? 'raw-rtc-element' : 'webaudio'}`)
+    lines.push(`liveMedia: requested=${useMediaPlayback} active=${mediaPlaybackActive} ${JSON.stringify(liveMediaPlayback?.stats() || null)}`)
     lines.push(`nativeRenderer: attached=${!!remoteAudioEl?.srcObject} paused=${remoteAudioEl?.paused ?? 'n/a'}`)
     lines.push(
       `level: local=${localLevel.value.toFixed(2)} remote=${remoteLevel.value.toFixed(2)}`
@@ -818,6 +950,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
     if (pc) {
       lines.push(`pc: ${pc.connectionState}/${pc.iceConnectionState}`)
+      lines.push(`signaling: ${pc.signalingState} remoteDescription=${!!pc.remoteDescription} queuedIce=${pendingCandidates.length}`)
       try {
         const stats = await pc.getStats()
         stats.forEach((r: any) => {
@@ -867,7 +1000,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       const stream = remoteStream
       void ensureAudioContext().then((ctx) => {
         if (remoteStream !== stream || !isBusy.value) return
-        if (ctx?.state === 'running') attachRemoteAudio(stream, true)
+        if (ctx?.state === 'running') attachRemoteAudio(stream)
         else remotePlayBlocked.value = true
       })
     }
@@ -953,12 +1086,14 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     const conn = new RTCPeerConnection({ iceServers: ICE_SERVERS })
 
     conn.onicecandidate = (ev) => {
+      if (pc !== conn) return
       if (ev.candidate) {
         useWebSocketStore().voiceSignal({ type: 'candidate', candidate: ev.candidate.toJSON() })
       }
     }
 
     conn.ontrack = (ev) => {
+      if (pc !== conn) return
       // Safari 有时不给 streams，只能从 track 自己拼一个，否则永远没有远端声音
       const stream = ev.streams[0] || new MediaStream([ev.track])
       attachRemoteAudio(stream)
@@ -969,6 +1104,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
     // 关键：连接真正建立后切换到 active（修复一直显示"连接中"）
     conn.onconnectionstatechange = () => {
+      if (pc !== conn) return
       const s = conn.connectionState
       if (s === 'connected') {
         if (connectWatchdog) {
@@ -979,6 +1115,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
           state.value = 'active'
           startedAt.value = Date.now()
           scheduleAudioStats()
+          recoverAudio()
         }
         stopRingtone()
       } else if (s === 'failed') {
@@ -989,6 +1126,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
     // 兜底：部分浏览器 connected 状态延迟，用 iceConnectionState 辅助判断
     conn.oniceconnectionstatechange = () => {
+      if (pc !== conn) return
       if (conn.iceConnectionState === 'connected' || conn.iceConnectionState === 'completed') {
         if (connectWatchdog) {
           clearTimeout(connectWatchdog)
@@ -998,6 +1136,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
           state.value = 'active'
           startedAt.value = Date.now()
           scheduleAudioStats()
+          recoverAudio()
         }
         stopRingtone()
       } else if (conn.iceConnectionState === 'failed') {
@@ -1009,13 +1148,63 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     return conn
   }
 
+  async function handleVoiceSignal(conn: RTCPeerConnection, payload: VoiceSignalPayload, generation: number) {
+    const current = () => pc === conn && generation === callGeneration
+    if (!current()) return
+    if (payload.type === 'candidate') {
+      if (!payload.candidate) return
+      if (!conn.remoteDescription) {
+        pendingCandidates.push(payload.candidate)
+      } else await conn.addIceCandidate(payload.candidate)
+      return
+    }
+    if (!payload.sdp) return
+    if (payload.type === 'offer') {
+      if (conn.signalingState !== 'stable') return
+      await conn.setRemoteDescription(payload.sdp)
+    } else if (payload.type === 'answer') {
+      if (conn.signalingState !== 'have-local-offer') return
+      await conn.setRemoteDescription(payload.sdp)
+    } else return
+    if (!current()) return
+    const candidates = pendingCandidates.splice(0)
+    for (const candidate of candidates) {
+      if (!current()) return
+      try { await conn.addIceCandidate(candidate) }
+      catch (error) { console.warn('[VoiceCall] ICE candidate rejected', error) }
+    }
+    if (!current()) return
+    if (payload.type === 'offer') {
+      const answer = await conn.createAnswer()
+      if (!current()) return
+      await conn.setLocalDescription(answer)
+      if (!current()) return
+      useWebSocketStore().voiceSignal({ type: 'answer', sdp: conn.localDescription })
+    }
+    void applyHighQualityAudio()
+  }
+
   // ==================== 通话控制 ====================
+
+  function prepareCallAudioContext() {
+    // 来电在后台创建的闲置上下文可能已失效；在接听手势内重建，不能等它恢复才协商。
+    if (isIOSDevice() && audioCtx && audioCtx.state !== 'running' && !localStream && !remoteStream) {
+      const old = audioCtx
+      old.onstatechange = null
+      audioCtx = null
+      void old.close().catch(() => {})
+    }
+    void ensureAudioContext()
+  }
 
   /** 建连看门狗：15 秒还没连上就提示网络问题 */
   function startConnectWatchdog() {
     if (connectWatchdog) clearTimeout(connectWatchdog)
+    const generation = callGeneration
     connectWatchdog = setTimeout(() => {
+      if (generation !== callGeneration) return
       if (state.value === 'connecting') {
+        void collectAudioStats().then((log) => reportMicDiagnostic('voice-call-connect-timeout', log))
         errorMessage.value = '连接超时，可能双方网络限制（可尝试换网络后重拨）'
         endCall(true)
       }
@@ -1027,21 +1216,24 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   async function startCall(targetUserId: number, targetNickname: string, targetAvatar = '') {
     if (isBusy.value) return
     errorMessage.value = ''
-    // 在点击手势里先建 AudioContext，iOS 才允许之后 resume（电平表/远端播放依赖它）
-    void ensureAudioContext()
-    try {
-      await ensureMic()
-      await ensureAudioContext()
-    } catch (e: any) {
-      errorMessage.value = e.message
-      message.error(e.message, 8)
-      cleanupPeer()
-      return
-    }
+    const generation = callGeneration
     peerUserId.value = targetUserId
     peerNickname.value = targetNickname
     peerAvatar.value = targetAvatar || useWebSocketStore().onlineUsers.find((user) => Number(user.user_id) === targetUserId)?.avatar || ''
     state.value = 'calling'
+    // 在点击手势里先建 AudioContext，iOS 才允许之后 resume（电平表/远端播放依赖它）
+    prepareCallAudioContext()
+    try {
+      await ensureMic()
+      if (generation !== callGeneration) return
+      void ensureAudioContext()
+    } catch (e: any) {
+      if (generation !== callGeneration) return
+      errorMessage.value = e.message
+      message.error(e.message, 8)
+      reset()
+      return
+    }
     // 主叫等待对方接听时播放回铃
     playRingtone(false)
     useWebSocketStore().voiceInvite(targetUserId)
@@ -1049,27 +1241,33 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
   /** 被叫：接听 */
   async function acceptCall() {
-    if (state.value !== 'ringing') return
+    if (state.value !== 'ringing' || acceptingCall) return
+    acceptingCall = true
+    const generation = callGeneration
     errorMessage.value = ''
     stopRingtone()
     // 在点击手势里先建 AudioContext
-    void ensureAudioContext()
+    prepareCallAudioContext()
     try {
       await ensureMic()
+      if (generation !== callGeneration) return
+      // 先准备接收 offer 的连接，最后才通知主叫开始协商。
+      pc = createPeer()
+      addLocalTracks(pc)
+      if (ringTimeoutTimer) { clearTimeout(ringTimeoutTimer); ringTimeoutTimer = null }
+      state.value = 'connecting'
+      startConnectWatchdog()
+      useWebSocketStore().voiceAccept()
+      void ensureAudioContext()
     } catch (e: any) {
+      if (generation !== callGeneration) return
       errorMessage.value = e.message
       message.error(e.message, 8)
       useWebSocketStore().voiceDecline()
       reset()
-      return
+    } finally {
+      if (generation === callGeneration) acceptingCall = false
     }
-    state.value = 'connecting'
-    useWebSocketStore().voiceAccept()
-    // 被叫先建好 peer，等主叫的 offer
-    await ensureAudioContext()
-    pc = createPeer()
-    addLocalTracks(pc!)
-    startConnectWatchdog()
   }
 
   /**
@@ -1088,15 +1286,18 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
    */
   async function ensureAudioContext(): Promise<AudioContext | null> {
     try {
-      if (!audioCtx) {
+      if (!audioCtx || audioCtx.state === 'closed') {
         const Ctx = window.AudioContext || (window as any).webkitAudioContext
         if (!Ctx) return null
         // 使用设备原生采样率，避免为耳返强制切换采样率；旧 Safari 不接受选项时回退。
         try { audioCtx = new Ctx({ latencyHint: 'interactive' }) }
         catch { audioCtx = new Ctx() }
-        audioCtx!.onstatechange = () => {
+        const context = audioCtx!
+        context.onstatechange = () => {
+          if (audioCtx !== context) return
           syncRemotePlaybackRoute()
-          if (audioCtx?.state === 'running') remotePlayBlocked.value = false
+          if (context.state === 'running') { remotePlayBlocked.value = false; audioRebuildAttempted = false }
+          else if (isActive.value) recoverAudio()
         }
       }
       if (audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
@@ -1355,15 +1556,20 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       peerNickname.value = data.by_nickname || peerNickname.value
       peerAvatar.value = data.by_avatar || peerAvatar.value
       state.value = 'connecting'
+      const generation = callGeneration
       try {
-        await ensureAudioContext()
-        pc = createPeer()
-        addLocalTracks(pc!)
-        const offer = await pc.createOffer()
-        await pc.setLocalDescription(offer)
-        ws.voiceSignal({ type: 'offer', sdp: pc.localDescription })
+        const conn = createPeer()
+        pc = conn
+        addLocalTracks(conn)
         startConnectWatchdog()
+        void ensureAudioContext()
+        const offer = await conn.createOffer()
+        if (generation !== callGeneration || pc !== conn) return
+        await conn.setLocalDescription(offer)
+        if (generation !== callGeneration || pc !== conn) return
+        ws.voiceSignal({ type: 'offer', sdp: conn.localDescription })
       } catch (e: any) {
+        if (generation !== callGeneration) return
         errorMessage.value = '建立连接失败'
         endCall(true)
       }
@@ -1378,25 +1584,23 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       }, 3000)
     })
 
-    ws.setOnVoiceSignal(async (data) => {
-      if (!pc) return
-      const payload = data.payload as any
-      try {
-        if (payload?.type === 'offer') {
-          await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp))
-          const answer = await pc.createAnswer()
-          await pc.setLocalDescription(answer)
-          void applyHighQualityAudio()
-          ws.voiceSignal({ type: 'answer', sdp: pc.localDescription })
-        } else if (payload?.type === 'answer') {
-          await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp))
-          void applyHighQualityAudio()
-        } else if (payload?.type === 'candidate') {
-          await pc.addIceCandidate(new RTCIceCandidate(payload.candidate))
+    ws.setOnVoiceSignal((data) => {
+      const conn = pc
+      if (!conn || Number(data.from_user_id) !== peerUserId.value) return
+      const generation = callGeneration
+      const payload = data.payload as VoiceSignalPayload
+      if (!payload || !['offer', 'answer', 'candidate'].includes(payload.type)) return
+      // WS 消息按序抵达不代表 async 处理按序完成；串行设置 SDP 和 ICE。
+      signalChain = signalChain.then(() => handleVoiceSignal(conn, payload, generation)).catch((error) => {
+        if (pc !== conn || generation !== callGeneration) return
+        console.warn('[VoiceCall] signalling failed', error)
+        void reportMicDiagnostic('voice-call-signal-failed', `type=${payload.type} signaling=${conn.signalingState} ice=${conn.iceConnectionState}`, error)
+        if (payload.type !== 'candidate') {
+          errorMessage.value = '通话协商失败，请重新呼叫'
+          endCall(true)
         }
-      } catch (e) {
-        // 早到的 candidate 或重复设置会抛错，忽略
-      }
+      })
+      return signalChain
     })
 
     // 对方挂断 / 掉线

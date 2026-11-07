@@ -90,9 +90,9 @@
       @timeupdate="onTimeUpdate"
       @loadedmetadata="onLoaded"
       @durationchange="onLoaded"
-      @waiting="buffering = true"
-      @loadstart="buffering = true"
-      @canplay="buffering = false"
+      @waiting="onWaiting"
+      @loadstart="onLoadStart"
+      @canplay="onCanPlay"
       @playing="onPlaying"
       @ended="onEnded"
       @play="onPlay"
@@ -454,6 +454,10 @@ const onPlay = () => {
     setNowPlaying({ src: props.src, name: props.name, duration: duration.value, el: audioEl.value })
   }
 }
+// 元数据预加载不是用户请求播放；列表里未点开的语音不应显示缓冲动画。
+const onLoadStart = () => { if (!bufferPlayback) buffering.value = wantsPlayback }
+const onWaiting = () => { if (!bufferPlayback) buffering.value = wantsPlayback }
+const onCanPlay = () => { if (!bufferPlayback) buffering.value = false }
 const onPause = () => {
   if (bufferPlayback) return
   playing.value = false
@@ -489,6 +493,7 @@ const onError = () => {
 }
 const onLoaded = () => {
   const el = audioEl.value
+  if (!wantsPlayback && !bufferPlayback) buffering.value = false
   if (el && restorePosition !== null) {
     const position = restorePosition
     restorePosition = null
@@ -516,7 +521,15 @@ const onLoaded = () => {
   if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
 }
 const onTimeUpdate = () => {
-  if (audioEl.value && !bufferPlayback) currentTime.value = audioEl.value.currentTime
+  const el = audioEl.value
+  if (el && !bufferPlayback) {
+    // 实际时钟已前进时也清除迟到的 waiting 状态，不依赖 Safari 再发一次 playing。
+    if (wantsPlayback && !el.paused && el.currentTime > currentTime.value) {
+      buffering.value = false
+      playing.value = true
+    }
+    currentTime.value = el.currentTime
+  }
 }
 
 // src 变化（如发送方从本地 blob 切到图床正式地址）时重置错误/进度，避免残留错误态锁死播放

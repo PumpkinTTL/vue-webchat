@@ -1,7 +1,7 @@
 /**
  * iOS 16.4+ AudioSession 处理
  *
- * 单独播放语音时使用 playback，开始本站采集前先交还 auto。
+ * 单独播放语音时使用 playback，iOS 本站采集期间固定 play-and-record，结束后还原。
  * 有存活麦克风/待处理采集时不得切 playback，否则会让采集或播放中断。
  * 同时处理控制中心、系统录屏引发的 interrupted 状态。
  */
@@ -20,6 +20,7 @@ interface BrowserAudioSession extends EventTarget {
 const captureStreams = new Set<MediaStream>()
 const playbackOwners = new Set<HTMLMediaElement>()
 let pendingCaptures = 0
+let captureSessionForced = false
 const contextResumes = new WeakMap<AudioContext, Promise<void>>()
 
 function getAudioSession(): BrowserAudioSession | undefined {
@@ -126,11 +127,12 @@ function forceCaptureSession(): boolean {
 }
 
 export function restoreAudioSession(boosted: boolean) {
-  if ((!boosted && !playbackOwners.size) || hasCapture()) return
+  if ((!boosted && !captureSessionForced && !playbackOwners.size) || hasCapture()) return
   try {
     const session = getAudioSession()
     const type = playbackOwners.size ? 'playback' : 'auto'
     if (session && session.type !== type) session.type = type
+    captureSessionForced = false
   } catch (e) {}
 }
 
@@ -139,10 +141,13 @@ export async function requestMicStream(
 ): Promise<MicRequestResult> {
   pendingCaptures++
   try {
-    // 播放模式不能直接开始采集；在申请前交回自动管理，不能等失败才处理。
+    // iOS 每轮采集明确使用同一种双向会话，避免铃声/语音消息/后台恢复的先后次序改变路由。
     try {
       const session = getAudioSession()
-      if (session?.type === 'playback') session.type = 'auto'
+      if (isIOSDevice() && session) {
+        if (session.type !== 'play-and-record') session.type = 'play-and-record'
+        captureSessionForced = true
+      } else if (session?.type === 'playback') session.type = 'auto'
     } catch {}
     try {
       const stream = await navigator.mediaDevices.getUserMedia(constraints)
@@ -165,9 +170,6 @@ export async function requestMicStream(
     }
   } finally {
     pendingCaptures--
-    if (!hasCapture() && playbackOwners.size) {
-      const owner = playbackOwners.values().next().value
-      if (owner) beginAudioPlayback(owner)
-    }
+    if (!hasCapture()) restoreAudioSession(false)
   }
 }
