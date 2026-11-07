@@ -79,6 +79,15 @@ function isDeleted(row: AdminMessage) { return !!row.delete_time && row.delete_t
 function tokenState(value: string | number) {
   return ({ active: '有效', inactive: '失效', expired: '已到期', revoked: '已撤销', 1: '有效', 0: '失效' } as Record<string, string>)[String(value)] ?? String(value)
 }
+function messageType(value: string | number) {
+  return ({ 1: '文本', 2: '图片', 3: '文件', 4: '系统', 5: '视频', 6: '音频' } as Record<string, string>)[String(value)] ?? '未知'
+}
+function roomType(value: string | number) {
+  return ({ chat: '聊天房', karaoke: 'K 歌房' } as Record<string, string>)[String(value)] ?? String(value)
+}
+function roomStatus(value: string | number) {
+  return ({ 1: '正常', 0: '禁用' } as Record<string, string>)[String(value)] ?? String(value)
+}
 function optionalId(value: string) {
   if (!value.trim()) return undefined
   if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error('ID 必须是完整的正整数')
@@ -277,7 +286,7 @@ onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
             <label v-if="tab === 'messages' || tab === 'tokens'" class="field">用户 ID<input v-model="filters.user_id" inputmode="numeric" placeholder="全部用户" /></label>
             <label v-if="tab === 'users'" class="field">用户 ID<input v-model="filters.id" inputmode="numeric" placeholder="全部用户" /></label>
             <template v-if="tab === 'messages'">
-              <label class="field">消息类型<select v-model="filters.type"><option value="">全部类型</option><option v-for="n in 6" :key="n" :value="String(n)">类型 {{ n }}</option></select></label>
+              <label class="field">消息类型<select v-model="filters.type"><option value="">全部类型</option><option v-for="n in 6" :key="n" :value="String(n)">{{ messageType(n) }}</option></select></label>
               <label class="field">消息状态<select v-model="filters.deleted"><option value="active">正常消息</option><option value="deleted">回收站</option><option value="all">全部消息</option></select></label>
               <label class="field">开始日期<input v-model="filters.from" type="date" :max="filters.to || undefined" /></label>
               <label class="field">结束日期<input v-model="filters.to" type="date" :min="filters.from || undefined" /></label>
@@ -312,7 +321,7 @@ onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
             <tbody><tr v-for="row in messages" :key="row.id"><td><label class="check"><input v-model="selected" type="checkbox" :value="row.id" :disabled="busy" :aria-label="`选择消息 ${row.id}`" /></label></td>
               <td>{{ row.id }}<small :class="{ danger: isDeleted(row) }">{{ isDeleted(row) ? '已删除' : '正常' }}</small></td>
               <td><span class="clip">{{ row.room_name }} · {{ row.room_id }}</span><small class="clip">{{ row.nick_name }} · {{ row.user_id }}</small></td>
-              <td><small>类型 {{ row.message_type }}</small><span class="clip">{{ text(row.content).slice(0, 120) }}</span></td>
+              <td><small>{{ messageType(row.message_type) }}</small><span class="clip">{{ text(row.content).slice(0, 120) }}</span></td>
               <td>{{ time(row.create_time) }}<small>已读 {{ row.read_count }}<template v-if="isDeleted(row)"> · 删除于 {{ time(row.delete_time) }}</template></small></td>
               <td><button class="btn" :disabled="busy" @click="detailMessage = row; detailMode = 'message'">详情</button></td>
             </tr></tbody>
@@ -327,7 +336,7 @@ onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
           <table v-else-if="tab === 'rooms'">
             <thead><tr><th>房间 / ID</th><th>房主</th><th>属性</th><th>成员 / 消息 / 已删除</th><th>创建时间</th><th>操作</th></tr></thead>
             <tbody><tr v-for="row in rooms" :key="row.id"><td><span class="clip">{{ row.name }}</span><small>{{ row.id }}</small></td><td><span class="clip">{{ row.owner_name }}</span><small>{{ row.owner_id }}</small></td>
-              <td>{{ row.private ? '私密' : '公开' }} · {{ row.lock ? '锁定' : '未锁定' }}<small>类型 {{ row.room_type }} · 状态 {{ row.status }}</small></td>
+              <td>{{ row.private ? '私密' : '公开' }} · {{ row.lock ? '锁定' : '未锁定' }}<small>{{ roomType(row.room_type) }} · {{ roomStatus(row.status) }}</small></td>
               <td>{{ row.member_count }} / {{ row.message_count }} / {{ row.deleted_count }}</td><td>{{ time(row.create_time) }}</td><td><button class="btn" :disabled="busy" @click="openRoom(row.id)">详情 / 管理</button></td>
             </tr></tbody>
           </table>
@@ -351,7 +360,7 @@ onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
     <a-modal :open="detailMode !== null" :title="detailTitle" :get-container="false" wrap-class-name="admin-modal" :closable="!busy" :mask-closable="false" :keyboard="!busy" transition-name="" mask-transition-name="" @cancel="closeDetail">
       <div class="admin-dialog">
         <template v-if="detailMode === 'message' && detailMessage">
-          <p>消息 {{ detailMessage.id }} · 类型 {{ detailMessage.message_type }} · {{ isDeleted(detailMessage) ? '已删除' : '正常' }}</p>
+          <p>消息 {{ detailMessage.id }} · {{ messageType(detailMessage.message_type) }} · {{ isDeleted(detailMessage) ? '已删除' : '正常' }}</p>
           <p class="muted">房间：{{ detailMessage.room_name }}（{{ detailMessage.room_id }}）<br />用户：{{ detailMessage.nick_name }}（{{ detailMessage.user_id }}）</p>
           <p class="muted">创建：{{ time(detailMessage.create_time) }} · 删除：{{ time(detailMessage.delete_time) }} · 已读：{{ detailMessage.read_count }}</p>
           <h3>内容</h3><pre>{{ text(detailMessage.content) }}</pre><h3>文件元数据</h3><pre>{{ text(detailMessage.file_info) }}</pre><h3>扩展数据</h3><pre>{{ text(detailMessage.extra_data) }}</pre>
@@ -368,7 +377,7 @@ onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
           <div v-else-if="detailError"><p class="danger" role="alert">{{ detailError }}</p><button class="btn" @click="openRoom(detailRoomId)">重试</button></div>
           <template v-else-if="detailRoom">
             <p>房间：{{ detailRoom.name }} · ID {{ detailRoom.id }}</p><p class="muted">房主：{{ detailRoom.owner_name }}（{{ detailRoom.owner_id }}）</p>
-            <p class="muted">{{ detailRoom.private ? '私密' : '公开' }} · 类型 {{ detailRoom.room_type }} · 状态 {{ detailRoom.status }} · 创建 {{ time(detailRoom.create_time) }}</p>
+            <p class="muted">{{ detailRoom.private ? '私密' : '公开' }} · {{ roomType(detailRoom.room_type) }} · {{ roomStatus(detailRoom.status) }} · 创建 {{ time(detailRoom.create_time) }}</p>
             <form class="room-form" @submit.prevent="saveRoom"><fieldset :disabled="busy">
               <label class="field">房间名称<input v-model="roomEdit.name" required /></label><label class="field">房间简介<textarea v-model="roomEdit.description" rows="3" /></label>
               <label class="check"><input v-model="roomEdit.lock" type="checkbox" />锁定房间</label><button class="btn primary" :disabled="busy || !roomEdit.name.trim()">保存设置</button>
