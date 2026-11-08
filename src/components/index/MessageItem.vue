@@ -120,14 +120,12 @@
                     </div>
                   </div>
                   <!-- 文件上传进度环（发送中） -->
-                  <div v-if="message.status === 'sending' && uploadProgress !== undefined" class="file-progress-ring">
-                    <svg viewBox="0 0 36 36">
-                      <circle cx="18" cy="18" r="16" fill="none" stroke="rgba(148,163,184,0.25)" stroke-width="3" />
-                      <circle cx="18" cy="18" r="16" fill="none" stroke="#8b5cf6" stroke-width="3" stroke-linecap="round"
-                        :stroke-dasharray="100.53" :stroke-dashoffset="100.53 * (1 - (uploadProgress || 0) / 100)"
-                        transform="rotate(-90 18 18)" />
-                    </svg>
-                  </div>
+                  <UploadProgress
+                    v-if="message.status === 'sending' && uploadProgress !== undefined"
+                    :progress="uploadProgress"
+                    :size="26"
+                    :show-label="false"
+                  />
                 </template>
               </div>
               <!-- 文本 -->
@@ -242,16 +240,7 @@
                 <!-- 上传进度遮罩 -->
                 <div v-if="message.status === 'sending' && uploadProgress !== undefined"
                   class="upload-progress-overlay">
-                  <div class="progress-ring">
-                    <svg viewBox="0 0 100 100">
-                      <!-- 背景圆环 -->
-                      <circle cx="50" cy="50" r="42" fill="none" stroke="rgba(255, 255, 255, 0.15)" stroke-width="6" />
-                      <!-- 进度圆环 - 使用主题色 -->
-                      <circle cx="50" cy="50" r="42" fill="none" stroke="#3B82F6" stroke-width="6"
-                        stroke-linecap="round" :stroke-dasharray="circumference" :stroke-dashoffset="progressOffset" />
-                    </svg>
-                    <div class="progress-text">{{ Math.round(uploadProgress) }}%</div>
-                  </div>
+                  <UploadProgress :progress="uploadProgress" :size="72" on-media />
                 </div>
               </div>
               <!-- 视频消息 -->
@@ -259,26 +248,12 @@
                 <!-- 上传中：显示占位容器 -->
                 <div v-if="message.status === 'sending' && uploadProgress !== undefined"
                   class="video-upload-placeholder">
-                  <div class="video-upload-content">
-                    <div class="video-upload-icon">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M23 7l-7 5 7 5V7zM14 5H3a2 2 0 00-2 2v10a2 2 0 002 2h11a2 2 0 002-2V7a2 2 0 00-2-2z" />
-                      </svg>
-                    </div>
-                    <div class="video-upload-text">视频上传中...</div>
-                    <!-- 圆形进度环 -->
-                    <div class="progress-ring">
-                      <svg viewBox="0 0 100 100">
-                        <!-- 背景圆环 -->
-                        <circle cx="50" cy="50" r="42" fill="none" stroke="rgba(255, 255, 255, 0.15)"
-                          stroke-width="6" />
-                        <!-- 进度圆环 -->
-                        <circle cx="50" cy="50" r="42" fill="none" stroke="#3B82F6" stroke-width="6"
-                          stroke-linecap="round" :stroke-dasharray="circumference"
-                          :stroke-dashoffset="progressOffset" />
-                      </svg>
-                      <div class="progress-text">{{ Math.round(uploadProgress) }}%</div>
-                    </div>
+                  <UploadProgress :progress="uploadProgress" :size="72" />
+                  <div class="video-upload-caption">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path d="M23 7l-7 5 7 5V7zM14 5H3a2 2 0 00-2 2v10a2 2 0 002 2h11a2 2 0 002-2V7a2 2 0 00-2-2z" />
+                    </svg>
+                    <span>视频上传中</span>
                   </div>
                 </div>
                 <!-- 上传完成：显示视频 -->
@@ -323,14 +298,12 @@
                     </div>
                   </div>
                   <!-- 文件上传进度环（发送中） -->
-                  <div v-if="message.status === 'sending' && uploadProgress !== undefined" class="file-progress-ring">
-                    <svg viewBox="0 0 36 36">
-                      <circle cx="18" cy="18" r="16" fill="none" stroke="rgba(148,163,184,0.25)" stroke-width="3" />
-                      <circle cx="18" cy="18" r="16" fill="none" stroke="#8b5cf6" stroke-width="3" stroke-linecap="round"
-                        :stroke-dasharray="100.53" :stroke-dashoffset="100.53 * (1 - (uploadProgress || 0) / 100)"
-                        transform="rotate(-90 18 18)" />
-                    </svg>
-                  </div>
+                  <UploadProgress
+                    v-if="message.status === 'sending' && uploadProgress !== undefined"
+                    :progress="uploadProgress"
+                    :size="26"
+                    :show-label="false"
+                  />
                 </template>
               </div>
               <!-- 文本 -->
@@ -423,6 +396,7 @@ import { message as antMessage, Modal } from 'ant-design-vue'
 import { formatDuration } from '@/utils/video'
 import { separateTextAndUrls } from '@/utils/linkParser'
 import AudioPlayer from './AudioPlayer.vue'
+import UploadProgress from '@/components/common/UploadProgress.vue'
 import { claimPlayback } from '@/utils/mediaPlayback'
 import type { ChatMessageItem as Message } from '@/store/chat'
 
@@ -471,14 +445,6 @@ const onVideoPlay = (e: Event) => {
 
 // 高亮状态
 const isHighlighted = ref(false)
-
-// 进度圆环计算
-const circumference = 2 * Math.PI * 42 // 半径42
-const progressOffset = computed(() => {
-  if (props.uploadProgress === undefined) return circumference
-  const progress = props.uploadProgress / 100
-  return circumference * (1 - progress)
-})
 
 // 服务器 URL（缓存）
 const serverUrl = import.meta.env.VITE_SERVER_URL || ''
@@ -1241,41 +1207,12 @@ html.dark-mode {
   left: 0;
   right: 0;
   bottom: 0;
-  background: rgba(15, 23, 42, 0.85); // slate-900 with opacity
+  background: rgba($text-primary, 0.85);
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
+  border-radius: $border-radius-sm;
   z-index: 1;
-}
-
-.progress-ring {
-  position: relative;
-  width: 72px;
-  height: 72px;
-
-  svg {
-    width: 100%;
-    height: 100%;
-    transform: rotate(-90deg);
-    filter: drop-shadow(0 2px 8px rgba(37, 99, 235, 0.3));
-  }
-
-  circle {
-    transition: stroke-dashoffset 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  }
-}
-
-.progress-text {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  color: white;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
 }
 
 // ==================== 视频消息 ====================
@@ -1295,41 +1232,27 @@ html.dark-mode {
   border: 1px solid rgba($primary-color, 0.12);
   border-radius: $border-radius-base;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: $spacing-md;
   position: relative;
   transition: background-color $transition-base, border-color $transition-base;
 }
 
-.video-upload-content {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: $spacing-lg; // 24px - 数学化间距
-}
-
-.video-upload-icon {
-  width: 56px;
-  height: 56px;
-  background: rgba($primary-color, 0.1);
-  border-radius: $border-radius-round;
+.video-upload-caption {
   display: flex;
   align-items: center;
-  justify-content: center;
-  transition: background-color $transition-base;
+  gap: $spacing-xs;
+  color: $text-tertiary;
+  font-size: $font-size-xs;
+  font-family: $font-family-body;
 
   svg {
-    width: 28px;
-    height: 28px;
-    color: $primary-color;
+    width: $icon-inline;
+    height: $icon-inline;
+    flex-shrink: 0;
   }
-}
-
-.video-upload-text {
-  font-size: $font-size-sm;
-  font-weight: $font-weight-medium;
-  color: $text-secondary;
-  font-family: $font-family-body;
 }
 
 // 视频缩略图
@@ -1475,19 +1398,6 @@ html.dark-mode {
   border: none;
   background: transparent;
   min-width: 0;
-}
-
-// 文件上传进度环
-.file-progress-ring {
-  width: 26px;
-  height: 26px;
-  flex-shrink: 0;
-
-  svg {
-    width: 100%;
-    height: 100%;
-    transition: stroke-dashoffset 0.2s ease;
-  }
 }
 
 // 昵称和时间（他人消息）
@@ -1809,12 +1719,8 @@ html.dark-mode {
     border-color: rgba($primary-color, 0.2);
   }
 
-  .video-upload-icon {
-    background: rgba($primary-color, 0.18);
-  }
-
-  .video-upload-text {
-    color: $text-secondary-dark;
+  .video-upload-caption {
+    color: $text-tertiary-dark;
   }
 }
 

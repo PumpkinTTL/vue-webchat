@@ -57,6 +57,7 @@ declare module 'vue' {
     SongPicker: typeof import('./src/components/karaoke/SongPicker.vue')['default']
     SongUpload: typeof import('./src/components/karaoke/SongUpload.vue')['default']
     Tabbar: typeof import('./src/components/common/Tabbar.vue')['default']
+    UploadProgress: typeof import('./src/components/common/UploadProgress.vue')['default']
     UserCard: typeof import('./src/components/index/UserCard.vue')['default']
     VersionLog: typeof import('./src/components/common/VersionLog.vue')['default']
     VoiceCallModal: typeof import('./src/components/index/VoiceCallModal.vue')['default']
