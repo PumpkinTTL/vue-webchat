@@ -28,6 +28,10 @@ export interface JoinRoomMessage {
   room_id: number
 }
 
+export interface LeaveRoomMessage {
+  type: 'leave_room'
+}
+
 export interface ChatMessage {
   type: 'message'
   message_id: number
@@ -67,6 +71,7 @@ export interface TypingMessage {
 export interface MarkReadMessage {
   type: 'mark_read'
   message_ids: number[]
+  request_id?: string
 }
 
 export interface MessageBurnedMessage {
@@ -142,24 +147,36 @@ export interface ListenEndMessage {
 export interface VoiceInviteMessage {
   type: 'voice_invite'
   target_user_id: number
+  participant_id: string
 }
 
 export interface VoiceAcceptMessage {
   type: 'voice_accept'
+  call_id?: string
+  participant_id: string
 }
 
 export interface VoiceDeclineMessage {
   type: 'voice_decline'
+  call_id?: string
 }
 
 export interface VoiceSignalMessage {
   type: 'voice_signal'
+  call_id?: string
   /** SDP 或 ICE candidate，服务端不解析，原样转发 */
   payload: unknown
 }
 
+export interface VoiceResumeMessage {
+  type: 'voice_resume'
+  call_id: string
+  participant_id: string
+}
+
 export interface VoiceEndMessage {
   type: 'voice_end'
+  call_id?: string
 }
 
 // ==================== 语音通话（服务端推送） ====================
@@ -169,6 +186,7 @@ export interface VoiceInvitedResponse {
   from_user_id: number
   from_nickname: string
   from_avatar?: string
+  call_id?: string
 }
 
 export interface VoiceAcceptedResponse {
@@ -176,22 +194,26 @@ export interface VoiceAcceptedResponse {
   by_user_id: number
   by_nickname: string
   by_avatar?: string
+  call_id?: string
 }
 
 export interface VoiceDeclinedResponse {
   type: 'voice_declined'
   by_user_id: number
   by_nickname: string
+  call_id?: string
 }
 
 export interface VoiceSignalResponse {
   type: 'voice_signal'
   from_user_id: number
+  call_id?: string
   payload: unknown
 }
 
 export interface VoiceEndedResponse {
   type: 'voice_ended'
+  call_id?: string
   by_user_id?: number
   by_nickname?: string
   reason?: string
@@ -203,6 +225,7 @@ export interface VoiceEndedResponse {
 
 export interface VoiceTimeoutResponse {
   type: 'voice_timeout'
+  call_id?: string
   caller_id: number
   caller_nickname: string
 }
@@ -212,9 +235,29 @@ export interface VoiceBusyResponse {
   msg: string
 }
 
+export interface VoicePeerReconnectingResponse {
+  type: 'voice_peer_reconnecting'
+  user_id: number
+  nickname?: string
+  call_id?: string
+  timeout?: number
+}
+
+export interface VoiceResumedResponse {
+  type: 'voice_resumed'
+  call_id: string
+  resume_user_id: number
+  resume_nickname?: string
+  resume_avatar?: string
+  started_at: number
+  resume_generation?: number
+  target_connection_id?: number
+}
+
 export type ClientMessage =
   | AuthMessage
   | JoinRoomMessage
+  | LeaveRoomMessage
   | ChatMessage
   | TypingMessage
   | MarkReadMessage
@@ -233,6 +276,7 @@ export type ClientMessage =
   | VoiceAcceptMessage
   | VoiceDeclineMessage
   | VoiceSignalMessage
+  | VoiceResumeMessage
   | VoiceEndMessage
   | KaraokeInviteMessage
   | KaraokeAcceptMessage
@@ -269,6 +313,7 @@ export interface ConnectedResponse {
 
 export interface AuthSuccessResponse {
   type: 'auth_success'
+  connection_id?: number
   user_id: number
   nickname: string
   avatar: string
@@ -296,6 +341,7 @@ export interface MessageResponse {
   from_avatar: string
   content: string
   time: string
+  create_time?: string
   // 视频消息
   video_url?: string
   video_thumbnail?: string
@@ -350,7 +396,9 @@ export interface TypingResponse {
 
 export interface MessageReadResponse {
   type: 'message_read'
+  room_id?: number
   message_ids: number[]
+  read_counts?: Record<string, number>
   reader_id: number
   reader_nickname: string
   read_at: string
@@ -359,10 +407,28 @@ export interface MessageReadResponse {
 export interface MarkReadSuccessResponse {
   type: 'mark_read_success'
   count: number
+  room_id?: number
+  message_ids?: number[]
+  rejected_ids?: number[]
+  request_id?: string
+  unread_count?: number | null
+}
+
+export interface RoomUnreadChangedResponse {
+  type: 'room_unread_changed'
+  room_id: number
+  unread_count: number
+}
+
+export interface RoomReadSyncResponse {
+  type: 'room_read_sync'
+  room_id: number
+  message_ids: number[]
 }
 
 export interface MessageBurnedResponse {
   type: 'message_burned'
+  room_id?: number
   message_id: number
   burned_by: number
   burned_by_nickname: string
@@ -379,6 +445,7 @@ export interface MessageEditedResponse {
 
 export interface RoomClearedResponse {
   type: 'room_cleared'
+  room_id?: number
   cleared_by: number
   cleared_by_nickname: string
   hard_delete: boolean
@@ -499,6 +566,8 @@ export interface AdminChangedResponse {
   type: 'admin_changed'
   action: 'messages' | 'rooms'
   room_id?: number
+  user_id?: number
+  reason?: 'member_removed' | string
   operation?: 'messages.delete' | 'messages.restore' | 'messages.purge'
   ids?: number[]
 }
@@ -519,7 +588,9 @@ export type ServerMessage =
   | UserLeftResponse
   | TypingResponse
   | MessageReadResponse
+  | RoomUnreadChangedResponse
   | MarkReadSuccessResponse
+  | RoomReadSyncResponse
   | MessageBurnedResponse
   | MessageEditedResponse
   | RoomClearedResponse
@@ -543,6 +614,8 @@ export type ServerMessage =
   | VoiceEndedResponse
   | VoiceTimeoutResponse
   | VoiceBusyResponse
+  | VoicePeerReconnectingResponse
+  | VoiceResumedResponse
   | KaraokeInvitedResponse
   | KaraokeAcceptedResponse
   | KaraokeDeclinedResponse

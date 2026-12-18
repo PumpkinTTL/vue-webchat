@@ -135,8 +135,8 @@
                   <span class="chp-item__time">{{ formatDateTime(msg.time) }}</span>
                 </div>
                 <div class="chp-item__summary">
-                  <span v-if="typeBadge(msg.type)" class="chp-item__badge">
-                    {{ typeBadge(msg.type) }}
+                  <span v-if="typeBadge(msg)" class="chp-item__badge">
+                    {{ typeBadge(msg) }}
                   </span>
                   <span v-if="summaryOf(msg)" class="chp-item__text">{{ summaryOf(msg) }}</span>
                 </div>
@@ -369,6 +369,7 @@ import { computed, ref, watch } from 'vue'
 import { message as antMessage } from 'ant-design-vue'
 import { searchMessages, getMessageStatistics } from '@/apis/message'
 import type { Message, MessageStatistics } from '@/apis/message'
+import { parseMessageTime } from '@/utils/messageTimeline'
 
 const props = defineProps<{ open: boolean; roomId: number }>()
 const emit = defineEmits<{ 'update:open': [v: boolean]; jump: [messageId: number] }>()
@@ -382,7 +383,8 @@ const TYPE_OPTIONS: { value: string; label: string }[] = [
   { value: 'image', label: '图片' },
   { value: 'video', label: '视频' },
   { value: 'audio', label: '音频' },
-  { value: 'file', label: '文件' }
+  { value: 'file', label: '文件' },
+  { value: 'call', label: '通话' }
 ]
 
 type MediaType = 'image' | 'video' | 'audio' | 'file'
@@ -428,25 +430,19 @@ function pad(n: number): string {
   return n < 10 ? `0${n}` : `${n}`
 }
 
-function parseDate(input: string): Date {
-  const d = new Date(input)
-  if (!Number.isNaN(d.getTime())) return d
-  return new Date(input.replace(/-/g, '/'))
-}
-
 /** 绝对时刻，如 10/15 14:30 */
 function formatDateTime(input?: string | number | null): string {
   if (input === null || input === undefined || input === '') return '—'
-  const d = typeof input === 'number' ? new Date(input * 1000) : parseDate(input)
-  if (Number.isNaN(d.getTime())) return String(input)
+  const d = parseMessageTime(input)
+  if (!d) return String(input)
   return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 /** 只取日期部分，如 10/15（跨年时补上年份） */
 function formatDay(input?: string | number | null): string {
   if (input === null || input === undefined || input === '') return '—'
-  const d = typeof input === 'number' ? new Date(input * 1000) : parseDate(input)
-  if (Number.isNaN(d.getTime())) return String(input).slice(0, 10)
+  const d = parseMessageTime(input)
+  if (!d) return String(input).slice(0, 10)
   const md = `${d.getMonth() + 1}/${d.getDate()}`
   return d.getFullYear() === new Date().getFullYear() ? md : `${d.getFullYear()}/${md}`
 }
@@ -480,6 +476,7 @@ function formatDuration(seconds?: number): string {
 }
 
 function nicknameOf(m: Message): string {
+  if (m.call) return '通话记录'
   return m.sender?.nickname || '用户'
 }
 
@@ -487,8 +484,9 @@ function avatarOf(m: Message): string {
   return resolveUrl(m.sender?.avatar)
 }
 
-function typeBadge(type: string): string {
-  switch (type) {
+function typeBadge(message: Message): string {
+  if (message.call) return '[通话]'
+  switch (message.type) {
     case 'image':
       return '[图片]'
     case 'video':
@@ -504,6 +502,7 @@ function typeBadge(type: string): string {
 }
 
 function summaryOf(m: Message): string {
+  if (m.call) return m.text || '语音通话'
   switch (m.type) {
     case 'audio':
     case 'voice':

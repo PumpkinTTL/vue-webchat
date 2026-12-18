@@ -5,13 +5,13 @@ import { useDarkMode } from '@/composables/useDarkMode'
 import { adminApi, AdminApiError } from '@/apis/admin'
 import type {
   AdminSession, AdminOverview, AdminPage, AdminMessage, AdminUser, AdminToken,
-  AdminRoom, AdminRoomDetail, AdminEvent, AdminMutationResult, MessageAction, MessageQuery, TokenKind, TokenQuery,
+  AdminRoom, AdminRoomDetail, AdminEvent, AdminMutationResult, MessageAction, MessageDeleteSource, MessageQuery, TokenKind, TokenQuery,
 } from '@/apis/admin'
 
 type Tab = 'overview' | 'messages' | 'users' | 'rooms' | 'tokens' | 'events'
 interface Confirmation {
   title: string; description: string; note?: string; detail?: string
-  danger?: boolean; required?: string; twoStep?: boolean
+  danger?: boolean; required?: string; twoStep?: boolean; keepDetail?: boolean
   run: () => Promise<AdminMutationResult>
 }
 const { isDarkMode, toggle: toggleTheme } = useDarkMode()
@@ -42,8 +42,9 @@ const page = ref(1), pageSize = ref(20), total = ref(0)
 const loading = ref(false), busy = ref(false), loadError = ref(''), notice = ref('')
 const selected = ref<number[]>([])
 const defaults = () => ({
-  keyword: '', room_id: '', user_id: '', id: '', type: '', from: '', to: '',
-  deleted: 'active' as MessageQuery['deleted'], kind: 'access' as TokenKind, state: 'all' as TokenQuery['state'],
+  keyword: '', room_id: '', user_id: '', deleted_by: '', id: '', type: '', from: '', to: '',
+  deleted: 'active' as MessageQuery['deleted'], deleteSource: 'all' as 'all' | MessageDeleteSource,
+  kind: 'access' as TokenKind, state: 'all' as TokenQuery['state'],
 })
 const filters = reactive(defaults())
 const lastPage = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
@@ -76,6 +77,21 @@ function time(value: string | number | null) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN', { hour12: false })
 }
 function isDeleted(row: AdminMessage) { return !!row.delete_time && row.delete_time !== '0' }
+function deleteSourceLabel(row: AdminMessage) {
+  if (!isDeleted(row)) return '正常消息'
+  return ({
+    burn: '已焚毁',
+    recall: '已撤回',
+    soft_clear: '已软清空',
+    admin_delete: '后台软删除',
+    legacy: '历史软删除',
+  } as Record<string, string>)[String(row.delete_source || 'legacy')] || '已删除'
+}
+function deleterLabel(row: AdminMessage) {
+  if (!isDeleted(row)) return '—'
+  if (!row.deleted_by) return '历史记录，未记录操作人'
+  return `${row.deleted_by_name || '未知用户'}（ID ${row.deleted_by}）`
+}
 function tokenState(value: string | number) {
   return ({ active: '有效', inactive: '失效', expired: '已到期', revoked: '已撤销', 1: '有效', 0: '失效' } as Record<string, string>)[String(value)] ?? String(value)
 }
@@ -137,8 +153,10 @@ async function loadData() {
       case 'messages':
         if (filters.from && filters.to && filters.from > filters.to) throw new Error('开始日期不能晚于结束日期')
         acceptPage(await adminApi.messages({ ...query, keyword: filters.keyword || undefined,
-          room_id: optionalId(filters.room_id), user_id: optionalId(filters.user_id), type: filters.type ? Number(filters.type) : undefined,
-          deleted: filters.deleted, from: filters.from || undefined, to: filters.to || undefined }), messages, seq)
+          room_id: optionalId(filters.room_id), user_id: optionalId(filters.user_id),
+          deleted_by: optionalId(filters.deleted_by), type: filters.type ? Number(filters.type) : undefined,
+          deleted: filters.deleted, delete_source: filters.deleteSource === 'all' ? undefined : filters.deleteSource,
+          from: filters.from || undefined, to: filters.to || undefined }), messages, seq)
         break
       case 'users':
         acceptPage(await adminApi.users({ ...query, keyword: filters.keyword || undefined, id: optionalId(filters.id) }), users, seq)
@@ -186,7 +204,8 @@ async function performAction() {
   try {
     const result = await config.run()
     if (!alive) return
-    confirmation.value = null; detailMode.value = null; ++detailSeq
+    confirmation.value = null
+    if (!config.keepDetail) { detailMode.value = null; ++detailSeq }
     notice.value = result?.affected === undefined ? '操作已完成' : `操作已完成，影响 ${result.affected} 条记录`
     await loadData()
   } catch (error) {
@@ -197,12 +216,12 @@ function actOnMessages(action: MessageAction) {
   if (action === 'purge' && filters.deleted !== 'deleted') return
   const ids = selectedRows.value.filter(row => action === 'delete' ? !isDeleted(row) : isDeleted(row)).map(row => row.id)
   if (!ids.length || ids.length > 100) return
-  const label = { delete: '软删除', restore: '恢复', purge: '永久删除' }[action]
+  const label = { delete: '软删除', restore: '恢复', purge: '永久清理已软删除消息' }[action]
   ask({ title: `${label} ${ids.length} 条消息`, danger: action !== 'restore',
     description: `仅处理本次勾选的${ids.length}条${action === 'delete' ? '正常' : '已删除'}消息，不包含其他页。`,
     detail: `消息 ID：${ids.join('、')}`,
-    note: action === 'purge' ? '将永久删除消息记录及对应已读记录，无法恢复；不会删除存储文件。' :
-      action === 'delete' ? '消息移入回收站，可在回收站恢复；不会删除存储文件。' : '恢复后消息重新出现在聊天中。',
+    note: action === 'purge' ? '仅永久删除所选的已软删除消息及对应已读记录，无法恢复；不会删除存储文件。' :
+      action === 'delete' ? '消息移入回收站并记录当前管理员为删除人，可在回收站恢复；不会删除存储文件。' : '恢复后会清除删除人、删除来源和删除时间，消息重新出现在聊天中。',
     twoStep: action === 'purge', required: action === 'purge' ? '永久删除' : undefined,
     run: () => adminApi.messageAction(ids, action, action === 'purge' ? '永久删除' : undefined),
   })
@@ -244,6 +263,28 @@ function saveRoom() {
     detail: text({ 名称: data.name, 简介: data.description, 锁定: data.lock ? '是' : '否' }),
     run: () => adminApi.updateRoom(room.id, data) })
 }
+function removeRoomMember(member: AdminRoomDetail['members'][number]) {
+  const room = detailRoom.value
+  if (!room) return
+  ask({
+    title: '移除房间成员',
+    danger: true,
+    description: `将「${member.nick_name}」（ID ${member.user_id}）从房间「${room.name}」（ID ${room.id}）移除。`,
+    detail: text({ 房间: `${room.name}（${room.id}）`, 成员: `${member.nick_name}（${member.user_id}）`, 状态: member.status === 1 ? '在房' : '已离开' }),
+    note: `${member.user_id === room.owner_id ? '该成员是房主，移除成员关系后房间及房主记录仍会保留。' : '仅删除成员关系，不删除房间、消息、已读记录等历史数据。'}${member.user_id === session.value?.id ? '这是你当前的账号，移除后将立即退出该房间。' : ''}`,
+    keepDetail: true,
+    run: async () => {
+      const result = await adminApi.removeRoomMember(room.id, member.user_id)
+      if (detailRoom.value?.id === room.id) {
+        const affected = Math.max(0, Number(result?.affected) || 0)
+        detailRoom.value.members = detailRoom.value.members.filter(row => row.user_id !== member.user_id)
+        detailRoom.value.member_count = Math.max(0, detailRoom.value.member_count - (member.status === 1 ? affected : 0))
+        detailRoom.value.counts.members = Math.max(0, detailRoom.value.counts.members - affected)
+      }
+      return result
+    },
+  })
+}
 function deleteRoom() {
   const room = detailRoom.value
   if (!room) return
@@ -283,11 +324,23 @@ onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
           <fieldset class="filters" :disabled="busy">
             <label v-if="tab !== 'tokens'" class="field keyword">关键词<input v-model="filters.keyword" type="search" placeholder="搜索关键词" /></label>
             <label v-if="tab === 'messages'" class="field">房间 ID<input v-model="filters.room_id" inputmode="numeric" placeholder="全部房间" /></label>
-            <label v-if="tab === 'messages' || tab === 'tokens'" class="field">用户 ID<input v-model="filters.user_id" inputmode="numeric" placeholder="全部用户" /></label>
+            <label v-if="tab === 'messages'" class="field">发送者 ID<input v-model="filters.user_id" inputmode="numeric" placeholder="全部发送者" /></label>
+            <label v-if="tab === 'messages'" class="field">删除者 ID<input v-model="filters.deleted_by" inputmode="numeric" placeholder="全部删除者" /></label>
+            <label v-if="tab === 'tokens'" class="field">用户 ID<input v-model="filters.user_id" inputmode="numeric" placeholder="全部用户" /></label>
             <label v-if="tab === 'users'" class="field">用户 ID<input v-model="filters.id" inputmode="numeric" placeholder="全部用户" /></label>
             <template v-if="tab === 'messages'">
               <label class="field">消息类型<select v-model="filters.type"><option value="">全部类型</option><option v-for="n in 6" :key="n" :value="String(n)">{{ messageType(n) }}</option></select></label>
               <label class="field">消息状态<select v-model="filters.deleted"><option value="active">正常消息</option><option value="deleted">回收站</option><option value="all">全部消息</option></select></label>
+              <label class="field">删除来源
+                <select v-model="filters.deleteSource">
+                  <option value="all">全部来源</option>
+                  <option value="burn">用户焚毁</option>
+                  <option value="recall">用户撤回</option>
+                  <option value="soft_clear">房间软清空</option>
+                  <option value="admin_delete">后台软删除</option>
+                  <option value="legacy">历史软删除</option>
+                </select>
+              </label>
               <label class="field">开始日期<input v-model="filters.from" type="date" :max="filters.to || undefined" /></label>
               <label class="field">结束日期<input v-model="filters.to" type="date" :min="filters.from || undefined" /></label>
             </template>
@@ -302,8 +355,8 @@ onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
           <span class="muted">已选 {{ selected.length }} 条 · 仅当前页</span>
           <button class="btn danger" :disabled="busy || loading || !canDelete" @click="actOnMessages('delete')">软删除</button>
           <button class="btn" :disabled="busy || loading || !canRestore" @click="actOnMessages('restore')">恢复</button>
-          <button v-if="filters.deleted === 'deleted'" class="btn danger" :disabled="busy || loading || !canRestore" @click="actOnMessages('purge')">永久删除</button>
-          <span class="muted">永久删除仅在回收站操作，不删除存储文件。</span>
+          <button v-if="filters.deleted === 'deleted'" class="btn danger" :disabled="busy || loading || !canRestore" @click="actOnMessages('purge')">永久清理已软删除</button>
+          <span class="muted">仅物理删除已软删除记录，不触碰正常消息，也不删除存储文件。</span>
         </div>
         <div v-if="tab === 'tokens'" class="bulk-bar"><p class="muted">仅展示令牌标签，不展示凭证。{{ tokenNotice }}</p><button class="btn danger" :disabled="busy || loading" @click="cleanupTokens">清理已到期记录</button></div>
         <p v-if="tab === 'users'" class="hint muted">整批撤销会同时撤销访问和刷新令牌；不可对当前管理员自己执行。{{ tokenNotice }}</p>
@@ -317,9 +370,9 @@ onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
         <div v-else-if="!total" class="page-state muted">没有符合条件的记录</div>
         <div v-else class="table-scroll" tabindex="0" role="region" aria-label="管理数据表，可水平滚动">
           <table v-if="tab === 'messages'">
-            <thead><tr><th><label class="check"><input type="checkbox" :checked="allSelected" :indeterminate="selected.length > 0 && !allSelected" :disabled="busy" aria-label="选择当前页全部消息" @change="selectPage" /></label></th><th>ID / 状态</th><th>房间 / 用户</th><th>类型 / 内容</th><th>时间 / 已读</th><th>操作</th></tr></thead>
+            <thead><tr><th><label class="check"><input type="checkbox" :checked="allSelected" :indeterminate="selected.length > 0 && !allSelected" :disabled="busy" aria-label="选择当前页全部消息" @change="selectPage" /></label></th><th>ID / 状态 / 删除人</th><th>房间 / 发送者</th><th>类型 / 内容</th><th>时间 / 已读</th><th>操作</th></tr></thead>
             <tbody><tr v-for="row in messages" :key="row.id"><td><label class="check"><input v-model="selected" type="checkbox" :value="row.id" :disabled="busy" :aria-label="`选择消息 ${row.id}`" /></label></td>
-              <td>{{ row.id }}<small :class="{ danger: isDeleted(row) }">{{ isDeleted(row) ? '已删除' : '正常' }}</small></td>
+              <td>{{ row.id }}<small :class="{ danger: isDeleted(row) }">{{ deleteSourceLabel(row) }}</small><small v-if="isDeleted(row)">{{ deleterLabel(row) }}</small></td>
               <td><span class="clip">{{ row.room_name }} · {{ row.room_id }}</span><small class="clip">{{ row.nick_name }} · {{ row.user_id }}</small></td>
               <td><small>{{ messageType(row.message_type) }}</small><span class="clip">{{ text(row.content).slice(0, 120) }}</span></td>
               <td>{{ time(row.create_time) }}<small>已读 {{ row.read_count }}<template v-if="isDeleted(row)"> · 删除于 {{ time(row.delete_time) }}</template></small></td>
@@ -360,9 +413,10 @@ onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
     <a-modal :open="detailMode !== null" :title="detailTitle" :get-container="false" wrap-class-name="admin-modal" :closable="!busy" :mask-closable="false" :keyboard="!busy" transition-name="" mask-transition-name="" @cancel="closeDetail">
       <div class="admin-dialog">
         <template v-if="detailMode === 'message' && detailMessage">
-          <p>消息 {{ detailMessage.id }} · {{ messageType(detailMessage.message_type) }} · {{ isDeleted(detailMessage) ? '已删除' : '正常' }}</p>
-          <p class="muted">房间：{{ detailMessage.room_name }}（{{ detailMessage.room_id }}）<br />用户：{{ detailMessage.nick_name }}（{{ detailMessage.user_id }}）</p>
-          <p class="muted">创建：{{ time(detailMessage.create_time) }} · 删除：{{ time(detailMessage.delete_time) }} · 已读：{{ detailMessage.read_count }}</p>
+          <p>消息 {{ detailMessage.id }} · {{ messageType(detailMessage.message_type) }} · {{ deleteSourceLabel(detailMessage) }}</p>
+          <p class="muted">房间：{{ detailMessage.room_name }}（{{ detailMessage.room_id }}）<br />发送者：{{ detailMessage.nick_name }}（{{ detailMessage.user_id }}）</p>
+          <p class="muted">创建：{{ time(detailMessage.create_time) }} · 已读：{{ detailMessage.read_count }}</p>
+          <p v-if="isDeleted(detailMessage)" class="muted">删除人：{{ deleterLabel(detailMessage) }} · 删除时间：{{ time(detailMessage.delete_time) }}</p>
           <h3>内容</h3><pre>{{ text(detailMessage.content) }}</pre><h3>文件元数据</h3><pre>{{ text(detailMessage.file_info) }}</pre><h3>扩展数据</h3><pre>{{ text(detailMessage.extra_data) }}</pre>
         </template>
         <template v-else-if="detailMode === 'user' && detailUser">
@@ -383,7 +437,7 @@ onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
               <label class="check"><input v-model="roomEdit.lock" type="checkbox" />锁定房间</label><button class="btn primary" :disabled="busy || !roomEdit.name.trim()">保存设置</button>
             </fieldset></form>
             <h3>关联记录（加载时快照）</h3><dl class="counts"><div v-for="[key, label] in countLabels" :key="key"><dt>{{ label }}</dt><dd>{{ detailRoom.counts[key] }}</dd></div></dl>
-            <h3>成员</h3><div v-if="detailRoom.members.length" class="table-scroll" tabindex="0" role="region" aria-label="房间成员，可水平滚动"><table><thead><tr><th>用户 / ID</th><th>状态</th><th>加入时间</th></tr></thead><tbody><tr v-for="member in detailRoom.members" :key="member.user_id"><td>{{ member.nick_name }}<small>{{ member.user_id }}</small></td><td>{{ member.status }}</td><td>{{ time(member.join_time) }}</td></tr></tbody></table></div><p v-else class="muted">暂无成员</p>
+            <h3>成员</h3><div v-if="detailRoom.members.length" class="table-scroll" tabindex="0" role="region" aria-label="房间成员，可水平滚动"><table><thead><tr><th>用户 / ID</th><th>状态</th><th>加入时间</th><th>操作</th></tr></thead><tbody><tr v-for="member in detailRoom.members" :key="member.user_id"><td>{{ member.nick_name }}<small>{{ member.user_id }}</small></td><td>{{ member.status === 1 ? '在房' : '已离开' }}</td><td>{{ time(member.join_time) }}</td><td><button class="btn danger" :disabled="busy" @click="removeRoomMember(member)">移除</button></td></tr></tbody></table></div><p v-else class="muted">暂无成员</p>
             <h3 class="danger">删除房间</h3><p class="muted">连带删除消息、已读、成员、亲密度、K 歌会话及录音记录。不删除用户、全局曲库与收藏或物理文件。</p><button class="btn danger" :disabled="busy" @click="deleteRoom">永久删除此房间</button>
           </template>
         </template>
@@ -452,7 +506,7 @@ onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
 .page-state { padding: $spacing-2xl $spacing-md; text-align: center; p { margin: $spacing-sm 0; } }
 .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--admin-line); }
 .metric { display: flex; flex-direction: column; gap: $spacing-sm; padding: $spacing-lg $spacing-md; border-bottom: 1px solid var(--admin-line); strong { font-size: $font-size-2xl; font-weight: $font-weight-medium; } }
-.table-scroll { max-width: 100%; width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
+.table-scroll { flex-shrink: 0; max-width: 100%; width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
 table { width: 100%; min-width: $app-content-max; border-collapse: collapse; text-align: left; font-size: $font-size-sm; }
 th, td { padding: $spacing-sm; border-bottom: 1px solid var(--admin-line); vertical-align: middle; }
 th { font-size: $font-size-xs; font-weight: $font-weight-medium; color: var(--admin-muted); white-space: nowrap; }

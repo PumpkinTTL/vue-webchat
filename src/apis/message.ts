@@ -3,6 +3,7 @@
  */
 import request from '@/utils/request'
 import type { IntimacyInfo } from '@/types/intimacy'
+import type { ClearRoomMessageOptions } from '@/types/messageDeletion'
 
 export interface Message {
   id: number | string
@@ -48,6 +49,11 @@ export interface Message {
   // 已读信息
   is_read?: boolean
   read_count?: number
+  read_users?: Array<{
+    user_id: number
+    nickname: string
+    read_at: string
+  }>
   // 编辑信息
   edited?: boolean
   edited_at?: string
@@ -101,7 +107,12 @@ export interface SendMessageResponse {
 /**
  * 获取房间消息列表
  */
-export function getMessageList(roomId: number, page: number = 1, limit: number = 20, lastTime?: string) {
+export interface MessageCursor {
+  beforeTime: string
+  beforeId: number
+}
+
+export function getMessageList(roomId: number, page: number = 1, limit: number = 20, lastTime?: string, cursor?: MessageCursor) {
   return request<MessageListResponse>({
     url: '/message/list',
     method: 'get',
@@ -109,8 +120,26 @@ export function getMessageList(roomId: number, page: number = 1, limit: number =
       room_id: roomId,
       page,
       limit,
-      last_time: lastTime
+      last_time: lastTime,
+      before_time: cursor?.beforeTime,
+      before_id: cursor?.beforeId
     }
+  })
+}
+
+export function getUnreadCount(roomId: number) {
+  return request<{ code: number; msg?: string; data: { unread_count: number } }>({
+    url: '/message/unreadCount',
+    method: 'get',
+    params: { room_id: roomId },
+  })
+}
+
+export function getMissingMessageIds(roomId: number, messageIds: number[]) {
+  return request<{ code: number; data?: { missing_ids: number[] } }>({
+    url: '/message/missingIds',
+    method: 'post',
+    data: { room_id: roomId, message_ids: messageIds }
   })
 }
 
@@ -234,11 +263,15 @@ export function markMessagesRead(messageIds: number[]) {
 /**
  * 清理房间消息
  */
-export function clearRoomMessages(roomId: number, hardDelete: boolean = false) {
+export function clearRoomMessages(roomId: number, hardDelete: boolean = false, options?: ClearRoomMessageOptions) {
   return request<{ code: number; msg: string }>({
     url: '/message/clearRoom',
     method: 'post',
-    data: { room_id: roomId, hard_delete: hardDelete }
+    data: {
+      room_id: roomId,
+      hard_delete: hardDelete,
+      ...(hardDelete && options ? options : {})
+    }
   })
 }
 

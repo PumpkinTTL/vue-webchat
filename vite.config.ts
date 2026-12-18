@@ -50,10 +50,10 @@ export default defineConfig({
   },
   server: {
     host: '0.0.0.0', // 允许局域网访问
-    port: 3000,
+    port: 18310,
     proxy: {
       '/api': {
-        target: 'http://localhost:7070',
+        target: 'http://localhost:18710',
         changeOrigin: true
         // 不要 rewrite，保留 /api 前缀
       },
@@ -64,7 +64,7 @@ export default defineConfig({
       },
       // K歌伴奏/歌词等本地静态资源（与生产 /storage 行为一致）
       '/storage': {
-        target: 'http://localhost:7070',
+        target: 'http://localhost:18710',
         changeOrigin: true
       }
     }

@@ -11,6 +11,9 @@ import type {
   UserLeftResponse,
   TypingResponse,
   MessageReadResponse,
+  RoomUnreadChangedResponse,
+  MarkReadSuccessResponse,
+  RoomReadSyncResponse,
   MessageBurnedResponse,
   MessageEditedResponse,
   RoomClearedResponse,
@@ -34,6 +37,8 @@ import type {
   VoiceEndedResponse,
   VoiceTimeoutResponse,
   VoiceBusyResponse,
+  VoicePeerReconnectingResponse,
+  VoiceResumedResponse,
   KaraokeInvitedResponse,
   KaraokeAcceptedResponse,
   KaraokeDeclinedResponse,
@@ -60,6 +65,7 @@ import type {
   KaraokeRoomScoreResponse
 } from '@/types/websocket'
 import { getToken } from '@/utils/storage'
+import { keepSessionAlive } from '@/utils/request'
 
 /**
  * 连接恢复的原因（供上层做 HTTP 兜底补拉，区分场景）
@@ -76,7 +82,8 @@ export const useWebSocketStore = defineStore('websocket', () => {
   const status = ref<ConnectionStatus>('disconnected')
   const currentRoomId = ref<number | null>(null)
   const desiredRoomId = ref<number | null>(null)  // 期望所在房间（重连后自动重新加入）
-  let joinedThisSession = false                  // 当前连接会话内是否已成功 join（断线时重置）
+  const joinedThisSession = ref(false)           // 当前连接会话内是否已成功 join（断线时重置）
+  const connectionSessionId = ref(0)
   const currentUserId = ref<number | null>(null)
   const currentNickname = ref<string>('')
   const currentAvatar = ref<string>('')
@@ -94,15 +101,24 @@ export const useWebSocketStore = defineStore('websocket', () => {
   const reconnectAttempts = ref(0)
   const pingInterval = 25000          // 心跳间隔
   const maxReconnectDelay = 30000     // 退避上限
+  const CONNECT_TIMEOUT_MS = 12000
+  const HEALTH_PROBE_TIMEOUT_MS = 6000
   const connectingUrl = ref<string>('') // 当前连接地址（重连时复用）
   let awaitingPong = false            // 上一次 ping 是否还在等待 pong（用于判定连接是否已死）
   let authedBefore = false            // 本 store 生命周期内是否曾经认证过（用于区分首连与重连）
   let lifecycleBound = false          // 是否已绑定页面生命周期监听（只绑一次）
+  let connectStartedAt = 0
+  let connectWatchdogTimer: ReturnType<typeof setTimeout> | null = null
+  let healthProbeTimer: ReturnType<typeof setTimeout> | null = null
+  let lastPongAt = 0
+  let pongSequence = 0
+  let pendingJoinRoomId: number | null = null
 
   // 连接恢复回调（HTTP 兜底补拉）：resync 去抖 + 最近一次触发时间
   const RESYNC_DEBOUNCE_MS = 1500
   let onResync: ((reason: ResyncReason) => void) | null = null
   let pendingResync: ResyncReason | null = null  // 回调尚未注册时暂存的 resync，注册后补触发
+  let resyncTrailingTimer: ReturnType<typeof setTimeout> | null = null
   const lastResyncAt: Record<ResyncReason, number> = { reconnect: 0, visible: 0, online: 0 }
 
   // ==================== 断线发送队列（outbox） ====================
@@ -112,7 +128,6 @@ export const useWebSocketStore = defineStore('websocket', () => {
   const OUTBOX_MAX = 100
   const OUTBOX_TYPES = new Set<ClientMessage['type']>([
     'message',
-    'mark_read',
     'message_edited',
     'message_burned',
     'room_cleared',
@@ -135,10 +150,13 @@ export const useWebSocketStore = defineStore('websocket', () => {
     })
     return list
   })
+  const lastMarkReadSuccess = ref<MarkReadSuccessResponse | null>(null)
+  const lastRoomReadSync = ref<RoomReadSyncResponse | null>(null)
 
   // ==================== 事件回调 ====================
   
   let onMessage: ((data: MessageResponse) => void) | null = null
+  let onRoomUnreadChanged: ((data: RoomUnreadChangedResponse) => void) | null = null
   let onUserJoined: ((data: UserJoinedResponse) => void) | null = null
   let onUserLeft: ((data: UserLeftResponse) => void) | null = null
   let onMessageRead: ((data: MessageReadResponse) => void) | null = null
@@ -170,6 +188,9 @@ export const useWebSocketStore = defineStore('websocket', () => {
   let onVoiceEnded: ((data: VoiceEndedResponse) => void) | null = null
   let onVoiceTimeout: ((data: VoiceTimeoutResponse) => void) | null = null
   let onVoiceBusy: ((data: VoiceBusyResponse) => void) | null = null
+  let onVoicePeerReconnecting: ((data: VoicePeerReconnectingResponse) => void) | null = null
+  let onVoiceResumed: ((data: VoiceResumedResponse) => void) | null = null
+  let privateConnectionId = -1
   let onVoiceError: ((msg: string) => void) | null = null
 
   // K 歌回调
@@ -210,10 +231,14 @@ export const useWebSocketStore = defineStore('websocket', () => {
     if (ws.value && (ws.value.readyState === WebSocket.CONNECTING || ws.value.readyState === WebSocket.OPEN)) {
       // 清理可能残留的重连定时器，避免旧排程后又触发一次（虽会早退，但避免空转）
       stopReconnect()
+      manualClose.value = false
       return
     }
-    // 主动发起连接：取消待执行的重连排程，确保同一时刻只有一个连接尝试
+    // 主动发起连接：解除手动关闭标记并取消待执行的重连排程，确保同一时刻只有一个连接尝试
     stopReconnect()
+    clearConnectWatchdog()
+    clearHealthProbe()
+    manualClose.value = false
 
     // 解析连接地址（优先显式传入 > 环境变量 > 当前页面地址），并缓存以便重连复用
     let url = wsUrl
@@ -248,21 +273,34 @@ export const useWebSocketStore = defineStore('websocket', () => {
       // 导致新连接没心跳 → 被服务端空闲清理 → 反复重连（就是“socket 总是断线”的根因）。
       const sock = new WebSocket(url)
       ws.value = sock
+      connectStartedAt = Date.now()
+      clearConnectWatchdog()
+      connectWatchdogTimer = setTimeout(() => {
+        connectWatchdogTimer = null
+        if (ws.value !== sock || sock.readyState !== WebSocket.CONNECTING) return
+        console.warn('[WebSocket] 建立连接超时，重新尝试')
+        forceReconnect(false)
+      }, CONNECT_TIMEOUT_MS)
 
       sock.onopen = () => {
         // 已被更新的连接取代 → 直接丢弃这个过期 socket
         if (ws.value !== sock) { try { sock.close() } catch { /* ignore */ } return }
 
+        clearConnectWatchdog()
         status.value = 'connected'
         manualClose.value = false
         reconnectAttempts.value = 0
-        joinedThisSession = false   // 新连接会话，尚未加入房间
+        joinedThisSession.value = false   // 新连接会话，尚未加入房间
+        pendingJoinRoomId = null
+        connectionSessionId.value++
         awaitingPong = false
+        lastPongAt = Date.now()
 
         // 自动认证
         const token = getToken()
         if (token) {
           auth(token)
+          void keepSessionAlive()
         }
 
         // 启动心跳 watchdog
@@ -273,7 +311,12 @@ export const useWebSocketStore = defineStore('websocket', () => {
         if (ws.value !== sock) return
         try {
           const data: ServerMessage = JSON.parse(event.data)
-          if (data.type === 'pong') awaitingPong = false
+          if (data.type === 'pong') {
+            awaitingPong = false
+            lastPongAt = Date.now()
+            pongSequence++
+            clearHealthProbe()
+          }
           handleMessage(data)
         } catch (e) {
           console.error('[WebSocket] 解析消息失败:', e, event.data)
@@ -290,7 +333,16 @@ export const useWebSocketStore = defineStore('websocket', () => {
 
         status.value = 'disconnected'
         ws.value = null
+        clearConnectWatchdog()
+        clearHealthProbe()
         stopPing()
+        pendingJoinRoomId = null
+        joinedThisSession.value = false
+        currentRoomId.value = null
+        onlineUsers.value = []
+        clearAllTypingUsers()
+        intimacyActive.value = false
+        intimacyStartTime.value = null
 
         // 自动重连（非手动关闭时）
         if (!manualClose.value) {
@@ -299,7 +351,13 @@ export const useWebSocketStore = defineStore('websocket', () => {
       }
     } catch (error) {
       console.error('[WebSocket] 连接失败:', error)
+      clearConnectWatchdog()
+      clearHealthProbe()
       status.value = 'disconnected'
+      ws.value = null
+      pendingJoinRoomId = null
+      joinedThisSession.value = false
+      currentRoomId.value = null
 
       if (!manualClose.value) {
         scheduleReconnect()
@@ -314,26 +372,37 @@ export const useWebSocketStore = defineStore('websocket', () => {
     manualClose.value = true
     stopReconnect()
     stopPing()
+    clearConnectWatchdog()
+    clearHealthProbe()
     clearOutbox()
+    clearAllTypingUsers()
 
     if (ws.value) {
-      ws.value.close()
+      const sock = ws.value
       ws.value = null
+      try {
+        sock.onopen = null
+        sock.onmessage = null
+        sock.onerror = null
+        sock.onclose = null
+        sock.close()
+      } catch {
+        // 连接可能已在关闭中，忽略即可。
+      }
     }
 
     status.value = 'disconnected'
     currentRoomId.value = null
     desiredRoomId.value = null
+    pendingJoinRoomId = null
     onlineUsers.value = []
-    typingUsers.value.clear()
     intimacyActive.value = false
     intimacyStartTime.value = null
+    lastMarkReadSuccess.value = null
+    lastRoomReadSync.value = null
     // 重置重连判定标记：下次 connect + auth 视为首次认证，不再触发 reconnect resync
     authedBefore = false
-    pendingResync = null
-    lastResyncAt.reconnect = 0
-    lastResyncAt.visible = 0
-    lastResyncAt.online = 0
+    clearResyncScheduling()
   }
 
   /**
@@ -417,6 +486,30 @@ export const useWebSocketStore = defineStore('websocket', () => {
    * - 回调尚未注册时暂存，待 setOnResync 注册后补触发（回调可能晚于连接建立）
    * - 回调异常 try/catch，绝不影响连接流程
    */
+  function clearResyncScheduling() {
+    if (resyncTrailingTimer) {
+      clearTimeout(resyncTrailingTimer)
+      resyncTrailingTimer = null
+    }
+    pendingResync = null
+    lastResyncAt.reconnect = 0
+    lastResyncAt.visible = 0
+    lastResyncAt.online = 0
+  }
+
+  function invokeResync(reason: ResyncReason) {
+    if (!onResync) {
+      pendingResync = reason
+      return
+    }
+    lastResyncAt[reason] = Date.now()
+    try {
+      onResync(reason)
+    } catch (error) {
+      console.error('[WebSocket] resync 回调异常:', error)
+    }
+  }
+
   function fireResync(reason: ResyncReason) {
     if (!onResync) {
       // 回调还没注册（上层可能晚于连接建立才接线）→ 暂存待补触发
@@ -424,13 +517,17 @@ export const useWebSocketStore = defineStore('websocket', () => {
       return
     }
     const now = Date.now()
-    if (now - lastResyncAt[reason] < RESYNC_DEBOUNCE_MS) return
-    lastResyncAt[reason] = now
-    try {
-      onResync(reason)
-    } catch (error) {
-      console.error('[WebSocket] resync 回调异常:', error)
+    const elapsed = now - lastResyncAt[reason]
+    if (elapsed >= RESYNC_DEBOUNCE_MS) {
+      invokeResync(reason)
+      return
     }
+    // 去抖窗口内的事件不能直接丢弃：补一个 trailing resync，确保最后一条广播/断线也不会漏。
+    if (resyncTrailingTimer) return
+    resyncTrailingTimer = setTimeout(() => {
+      resyncTrailingTimer = null
+      invokeResync(reason)
+    }, Math.max(50, RESYNC_DEBOUNCE_MS - elapsed))
   }
 
   /**
@@ -444,12 +541,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
       const reason = pendingResync
       pendingResync = null
       // 注册即补触发，绕过本次去抖（尚未触发过），并记录时间
-      lastResyncAt[reason] = Date.now()
-      try {
-        callback(reason)
-      } catch (error) {
-        console.error('[WebSocket] resync 回调异常:', error)
-      }
+      invokeResync(reason)
     }
   }
 
@@ -471,7 +563,39 @@ export const useWebSocketStore = defineStore('websocket', () => {
       console.warn('[WebSocket] 未认证，待认证后自动加入房间', roomId)
       return false
     }
-    return send({ type: 'join_room', room_id: roomId })
+    // 认证成功与页面 watch 可能几乎同时请求同一房间，单飞去重，避免重复 join/room_joined。
+    if (pendingJoinRoomId === roomId) {
+      return true
+    }
+    // 只有没有其它房间的 join 在途时，才能把“当前已加入该房间”当作无需发送。
+    // 否则快速 A→B→A 时，服务端已经处理了 B，客户端必须重新发 A 才能把连接房间切回来。
+    if (pendingJoinRoomId === null && joinedThisSession.value && Number(currentRoomId.value) === roomId) {
+      return true
+    }
+    pendingJoinRoomId = roomId
+    const sent = send({ type: 'join_room', room_id: roomId })
+    if (!sent) pendingJoinRoomId = null
+    return sent
+  }
+
+  /**
+   * 主动退出当前 WS 房间（不影响登录态和后续重新加入其它房间）。
+   * 先清理本地期望房间，避免重连后自动重新加入已经退出的房间。
+   */
+  function leaveRoomChannel() {
+    const roomId = Number(currentRoomId.value || desiredRoomId.value || 0)
+    desiredRoomId.value = null
+    currentRoomId.value = null
+    joinedThisSession.value = false
+    pendingJoinRoomId = null
+    onlineUsers.value = []
+    clearAllTypingUsers()
+    intimacyActive.value = false
+    intimacyStartTime.value = null
+    if (roomId > 0 && status.value === 'authed') {
+      return send({ type: 'leave_room' })
+    }
+    return false
   }
 
   /**
@@ -517,16 +641,16 @@ export const useWebSocketStore = defineStore('websocket', () => {
   /**
    * 标记消息已读
    */
-  function markRead(messageIds: number[]) {
-    return send({ type: 'mark_read', message_ids: messageIds })
+  function markRead(messageIds: number[], requestId?: string) {
+    return send({ type: 'mark_read', message_ids: messageIds, request_id: requestId })
   }
 
   /**
    * 批量标记消息为已读（用于已读回执）
    */
-  function markMessagesAsRead(messageIds: number[]) {
+  function markMessagesAsRead(messageIds: number[], requestId?: string) {
     if (!messageIds || messageIds.length === 0) return false
-    return markRead(messageIds)
+    return markRead(messageIds, requestId)
   }
 
   /**
@@ -596,20 +720,23 @@ export const useWebSocketStore = defineStore('websocket', () => {
 
   // ==================== 语音通话：发送 ====================
 
-  function voiceInvite(targetUserId: number) {
-    return send({ type: 'voice_invite', target_user_id: targetUserId })
+  function voiceInvite(targetUserId: number, participantId: string) {
+    return send({ type: 'voice_invite', target_user_id: targetUserId, participant_id: participantId })
   }
-  function voiceAccept() {
-    return send({ type: 'voice_accept' })
+  function voiceAccept(callId: string, participantId: string) {
+    return send({ type: 'voice_accept', call_id: callId || undefined, participant_id: participantId })
   }
-  function voiceDecline() {
-    return send({ type: 'voice_decline' })
+  function voiceDecline(callId?: string) {
+    return send({ type: 'voice_decline', call_id: callId || undefined })
   }
-  function voiceSignal(payload: unknown) {
-    return send({ type: 'voice_signal', payload })
+  function voiceSignal(callId: string, payload: unknown) {
+    return send({ type: 'voice_signal', call_id: callId || undefined, payload })
   }
-  function voiceEnd() {
-    return send({ type: 'voice_end' })
+  function voiceResume(callId: string, participantId: string) {
+    return send({ type: 'voice_resume', call_id: callId, participant_id: participantId })
+  }
+  function voiceEnd(callId: string) {
+    return send({ type: 'voice_end', call_id: callId || undefined })
   }
 
   // ==================== K 歌：发送 ====================
@@ -697,6 +824,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
 
       case 'auth_success': {
         status.value = 'authed'
+        privateConnectionId = Number(data.connection_id) || privateConnectionId
         currentUserId.value = data.user_id
         currentNickname.value = data.nickname
         currentAvatar.value = data.avatar
@@ -708,8 +836,8 @@ export const useWebSocketStore = defineStore('websocket', () => {
         // 重连场景下如果不重新 join_room，服务端在线名单不会包含自己，
         // 对方将永远看不到“上线”，私密房间也不会进入 2 人状态，导致爱心不点亮、互动不启动。
         let sentJoin = false
-        if (desiredRoomId.value && !joinedThisSession) {
-          sentJoin = send({ type: 'join_room', room_id: desiredRoomId.value })
+        if (desiredRoomId.value && !joinedThisSession.value) {
+          sentJoin = joinRoom(desiredRoomId.value)
         }
         // 无房间可 join 时，此处即可补发队列；有 join 则等 room_joined 后再补发（保证服务端已就位）
         if (!sentJoin) {
@@ -722,10 +850,15 @@ export const useWebSocketStore = defineStore('websocket', () => {
       }
 
       case 'room_joined':
+        // 极速切房时旧房间的 room_joined 可能迟到，不能覆盖已经切换的目标房间。
+        if (!desiredRoomId.value || Number(data.room_id) !== Number(desiredRoomId.value)) {
+          break
+        }
         currentRoomId.value = data.room_id
-        joinedThisSession = true
+        joinedThisSession.value = true
+        pendingJoinRoomId = null
         onlineUsers.value = data.users
-        typingUsers.value.clear()
+        clearAllTypingUsers()
         intimacyActive.value = false
         intimacyStartTime.value = null
         if (onRoomJoined) {
@@ -738,6 +871,12 @@ export const useWebSocketStore = defineStore('websocket', () => {
       case 'message':
         if (onMessage) {
           onMessage(data)
+        }
+        break
+
+      case 'room_unread_changed':
+        if (onRoomUnreadChanged) {
+          onRoomUnreadChanged(data)
         }
         break
 
@@ -776,7 +915,11 @@ export const useWebSocketStore = defineStore('websocket', () => {
         break
 
       case 'mark_read_success':
-        // 标记已读成功确认，忽略
+        lastMarkReadSuccess.value = data
+        break
+
+      case 'room_read_sync':
+        lastRoomReadSync.value = data
         break
 
       case 'message_burned':
@@ -883,6 +1026,15 @@ export const useWebSocketStore = defineStore('websocket', () => {
         if (onVoiceBusy) onVoiceBusy(data)
         break
 
+      case 'voice_peer_reconnecting':
+        if (onVoicePeerReconnecting) onVoicePeerReconnecting(data)
+        break
+
+      case 'voice_resumed':
+        if (data.target_connection_id && data.target_connection_id !== privateConnectionId) break
+        if (onVoiceResumed) onVoiceResumed(data)
+        break
+
       case 'karaoke_invited':
         if (onKaraokeInvited) onKaraokeInvited(data)
         break
@@ -986,6 +1138,8 @@ export const useWebSocketStore = defineStore('websocket', () => {
 
       case 'error':
         console.error('[WebSocket] 服务器错误:', data.msg)
+        // 加入房间失败时释放单飞标记，后续重新选房/重连仍可再次发起 join。
+        pendingJoinRoomId = null
         if (onError) {
           onError(data)
         }
@@ -1028,7 +1182,117 @@ export const useWebSocketStore = defineStore('websocket', () => {
     }
   }
 
+  function clearAllTypingUsers() {
+    typingUsers.value.forEach(entry => clearTimeout(entry.timeout))
+    typingUsers.value.clear()
+  }
+
+  function clearConnectWatchdog() {
+    if (connectWatchdogTimer) {
+      clearTimeout(connectWatchdogTimer)
+      connectWatchdogTimer = null
+    }
+  }
+
+  function clearHealthProbe() {
+    if (healthProbeTimer) {
+      clearTimeout(healthProbeTimer)
+      healthProbeTimer = null
+    }
+  }
+
   // ==================== 重连和心跳 ====================
+
+  /**
+   * 强制丢弃旧 socket 并立即发起一次新连接。
+   * 用于已卡在 CONNECTING 或心跳失联的僵尸连接，避免单飞逻辑把 connect() 直接挡回去。
+   */
+  function forceReconnect(resetBackoff = true) {
+    if (manualClose.value) return
+    stopReconnect()
+    clearConnectWatchdog()
+    clearHealthProbe()
+    stopPing()
+    if (resetBackoff) reconnectAttempts.value = 0
+
+    const stale = ws.value
+    ws.value = null
+    pendingJoinRoomId = null
+    joinedThisSession.value = false
+    currentRoomId.value = null
+    onlineUsers.value = []
+    clearAllTypingUsers()
+
+    if (stale) {
+      try {
+        stale.onopen = null
+        stale.onmessage = null
+        stale.onerror = null
+        stale.onclose = null
+        stale.close()
+      } catch {
+        // 旧连接可能已经自然关闭，忽略即可。
+      }
+    }
+    connect()
+  }
+
+  /**
+   * 快速探活：返回前台或网络恢复时立即发一次 ping，短时间内没有 pong 就自愈重连。
+   */
+  function probeConnection() {
+    const sock = ws.value
+    if (!sock || manualClose.value) return
+    if (sock.readyState === WebSocket.CONNECTING) {
+      if (connectStartedAt && Date.now() - connectStartedAt >= CONNECT_TIMEOUT_MS) {
+        forceReconnect(false)
+      }
+      return
+    }
+    if (sock.readyState !== WebSocket.OPEN) {
+      forceReconnect(true)
+      return
+    }
+
+    clearHealthProbe()
+    const pongBeforeProbe = pongSequence
+    try {
+      sock.send(JSON.stringify({ type: 'ping' }))
+    } catch {
+      forceReconnect(true)
+      return
+    }
+    healthProbeTimer = setTimeout(() => {
+      healthProbeTimer = null
+      if (ws.value !== sock || sock.readyState !== WebSocket.OPEN) return
+      if (pongSequence !== pongBeforeProbe) return
+      console.warn('[WebSocket] 前台健康检查超时，主动重连')
+      forceReconnect(true)
+    }, HEALTH_PROBE_TIMEOUT_MS)
+  }
+
+  function recoverConnection(reason: ResyncReason) {
+    if (manualClose.value) return
+    void keepSessionAlive()
+
+    const sock = ws.value
+    if (!sock || sock.readyState === WebSocket.CLOSED || sock.readyState === WebSocket.CLOSING) {
+      stopReconnect()
+      reconnectAttempts.value = 0
+      connect()
+    } else if (sock.readyState === WebSocket.CONNECTING) {
+      if (connectStartedAt && Date.now() - connectStartedAt >= CONNECT_TIMEOUT_MS) {
+        forceReconnect(false)
+      }
+    } else if (sock.readyState === WebSocket.OPEN) {
+      // 最近刚收到 pong 时无需重复探活；长时间后台挂起后则立即探活。
+      if (awaitingPong || !lastPongAt || Date.now() - lastPongAt >= 10000) {
+        probeConnection()
+      }
+    }
+
+    fireResync(reason)
+  }
 
   /**
    * 调度重连：指数退避 + 随机抖动，避免同时重连把服务器打满
@@ -1069,11 +1333,12 @@ export const useWebSocketStore = defineStore('websocket', () => {
       // 上一轮 ping 到现在整整一个间隔都没收到 pong → 连接已死，主动断开触发重连
       if (awaitingPong) {
         console.warn('[WebSocket] 心跳超时（上一轮 ping 未收到 pong），主动重连')
-        try { ws.value.close() } catch (e) { /* ignore */ }
+        forceReconnect(true)
         return
       }
       awaitingPong = true
       send({ type: 'ping' })
+      void keepSessionAlive()
     }, pingInterval)
   }
 
@@ -1082,6 +1347,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
       clearInterval(pingTimer.value)
       pingTimer.value = null
     }
+    clearHealthProbe()
     awaitingPong = false
   }
 
@@ -1096,28 +1362,22 @@ export const useWebSocketStore = defineStore('websocket', () => {
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') return
-      if (manualClose.value) return
-      // 回到前台：连接已死或重连挂起时立即恢复
-      const dead = !ws.value || ws.value.readyState === WebSocket.CLOSED || ws.value.readyState === WebSocket.CLOSING
-      if (dead) {
-        stopReconnect()
-        reconnectAttempts.value = 0
-        connect()
-      }
-      // 无论连接是否仍 OPEN，都触发一次补拉：隐藏期间可能错过广播消息
-      fireResync('visible')
+      recoverConnection('visible')
     })
 
     // 网络恢复时立即重连 + 补拉
     window.addEventListener('online', () => {
-      if (manualClose.value) return
-      const dead = !ws.value || ws.value.readyState !== WebSocket.OPEN
-      if (dead) {
-        stopReconnect()
-        reconnectAttempts.value = 0
-        connect()
-      }
-      fireResync('online')
+      recoverConnection('online')
+    })
+
+    // iOS Safari 前进/后退缓存恢复时不一定触发 visibilitychange，需要单独兜底。
+    window.addEventListener('pageshow', () => {
+      recoverConnection('visible')
+    })
+
+    // 从浏览器地址栏、其它窗口切回当前页面时也做一次幂等检查（resync 自带去抖）。
+    window.addEventListener('focus', () => {
+      if (document.visibilityState === 'visible') recoverConnection('visible')
     })
   }
 
@@ -1125,6 +1385,10 @@ export const useWebSocketStore = defineStore('websocket', () => {
 
   function setOnMessage(callback: typeof onMessage) {
     onMessage = callback
+  }
+
+  function setOnRoomUnreadChanged(callback: typeof onRoomUnreadChanged) {
+    onRoomUnreadChanged = callback
   }
 
   function setOnUserJoined(callback: typeof onUserJoined) {
@@ -1203,6 +1467,39 @@ export const useWebSocketStore = defineStore('websocket', () => {
     onListenState = callback
   }
 
+  /**
+   * 清理聊天页面注册的事件回调，避免路由卸载后闭包、定时器和旧页面操作继续存活。
+   * 语音通话与 K 歌回调由全局 store 持有，刻意保留。
+   */
+  function clearChatCallbacks() {
+    onMessage = null
+    onRoomUnreadChanged = null
+    onUserJoined = null
+    onUserLeft = null
+    onMessageRead = null
+    onMessageBurned = null
+    onMessageEdited = null
+    onRoomCleared = null
+    onAdminChanged = null
+    onRoomLockChanged = null
+    onIntimacyStart = null
+    onIntimacyComplete = null
+    onIntimacyReset = null
+    onError = null
+    onRoomJoined = null
+    onProfileUpdated = null
+    onListenInvited = null
+    onListenStarted = null
+    onListenDeclined = null
+    onListenSync = null
+    onListenEnded = null
+    onListenState = null
+    onResync = null
+    clearResyncScheduling()
+    lastMarkReadSuccess.value = null
+    lastRoomReadSync.value = null
+  }
+
   // 语音通话：事件注册
   function setOnVoiceInvited(callback: typeof onVoiceInvited) { onVoiceInvited = callback }
   function setOnVoiceAccepted(callback: typeof onVoiceAccepted) { onVoiceAccepted = callback }
@@ -1211,6 +1508,8 @@ export const useWebSocketStore = defineStore('websocket', () => {
   function setOnVoiceEnded(callback: typeof onVoiceEnded) { onVoiceEnded = callback }
   function setOnVoiceTimeout(callback: typeof onVoiceTimeout) { onVoiceTimeout = callback }
   function setOnVoiceBusy(callback: typeof onVoiceBusy) { onVoiceBusy = callback }
+  function setOnVoicePeerReconnecting(callback: typeof onVoicePeerReconnecting) { onVoicePeerReconnecting = callback }
+  function setOnVoiceResumed(callback: typeof onVoiceResumed) { onVoiceResumed = callback }
   function setOnVoiceError(callback: typeof onVoiceError) { onVoiceError = callback }
 
   // K 歌：事件注册
@@ -1253,6 +1552,9 @@ export const useWebSocketStore = defineStore('websocket', () => {
     status,
     currentRoomId,
     desiredRoomId,
+    joinedThisSession,
+    connectionSessionId,
+    privateConnectionId,
     currentUserId,
     currentNickname,
     currentAvatar,
@@ -1265,12 +1567,15 @@ export const useWebSocketStore = defineStore('websocket', () => {
     isAuthed,
     onlineCount,
     typingUserList,
+    lastMarkReadSuccess,
+    lastRoomReadSync,
     
     // 方法
     connect,
     disconnect,
     auth,
     joinRoom,
+    leaveRoomChannel,
     sendChatMessage,
     sendTyping,
     markRead,
@@ -1293,6 +1598,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
     voiceAccept,
     voiceDecline,
     voiceSignal,
+    voiceResume,
     voiceEnd,
     
     // K 歌：发送
@@ -1324,6 +1630,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
     
     // 事件注册
     setOnMessage,
+    setOnRoomUnreadChanged,
     setOnUserJoined,
     setOnUserLeft,
     setOnMessageRead,
@@ -1339,6 +1646,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
     setOnRoomJoined,
     setOnProfileUpdated,
     setOnResync,
+    clearChatCallbacks,
     setOnListenInvited,
     setOnListenStarted,
     setOnListenDeclined,
@@ -1354,6 +1662,8 @@ export const useWebSocketStore = defineStore('websocket', () => {
     setOnVoiceEnded,
     setOnVoiceTimeout,
     setOnVoiceBusy,
+    setOnVoicePeerReconnecting,
+    setOnVoiceResumed,
     setOnVoiceError,
     
     // K 歌：事件注册

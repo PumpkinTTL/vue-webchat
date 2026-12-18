@@ -1,10 +1,12 @@
 import axios from 'axios'
 import request from '@/utils/request'
 import { getUserInfo } from '@/utils/storage'
+import type { MessageDeleteSource } from '@/types/messageDeletion'
 
 export type AdminTime = string | number | null
 export type TokenKind = 'access' | 'refresh'
 export type MessageAction = 'delete' | 'restore' | 'purge'
+export type { MessageDeleteSource } from '@/types/messageDeletion'
 export interface AdminSession { id: number; nick_name: string }
 export interface AdminOverview {
   users: number; rooms: number; messages: number; deleted_messages: number
@@ -15,11 +17,14 @@ export interface PageQuery { page: number; page_size: number }
 export interface MessageQuery extends PageQuery {
   keyword?: string; room_id?: number; user_id?: number; type?: number
   deleted: 'active' | 'deleted' | 'all'; from?: string; to?: string
+  deleted_by?: number; delete_source?: MessageDeleteSource
+  delete_group?: 'other'
 }
 export interface AdminMessage {
   id: number; room_id: number; room_name: string; user_id: number; nick_name: string
   message_type: number; content: unknown; file_info: unknown; extra_data: unknown
   create_time: AdminTime; delete_time: AdminTime; read_count: number
+  deleted_by?: number | null; deleted_by_name?: string | null; delete_source?: MessageDeleteSource | null
 }
 export interface AdminUser {
   id: number; nick_name: string; avatar: string; sign: string
@@ -38,8 +43,11 @@ export interface AdminRoom {
   private: number | boolean; room_type: number | string; lock: number | boolean; status: number
   create_time: AdminTime; member_count: number; message_count: number; deleted_count: number
 }
+export interface AdminRoomMember {
+  user_id: number; nick_name: string; status: number; join_time: AdminTime
+}
 export interface AdminRoomDetail extends AdminRoom {
-  members: { user_id: number; nick_name: string; status: number; join_time: AdminTime }[]
+  members: AdminRoomMember[]
   counts: { messages: number; reads: number; members: number; intimacy: number; sessions: number; recordings: number }
 }
 export interface AdminEvent {
@@ -114,6 +122,8 @@ export const adminApi = {
   room: (id: number) => adminRequest<AdminRoomDetail>(`/rooms/${id}`, 'get'),
   updateRoom: (id: number, data: { name: string; description: string; lock: 0 | 1 }) =>
     adminRequest<AdminMutationResult>(`/rooms/${id}/update`, 'post', data),
+  removeRoomMember: (roomId: number, userId: number) =>
+    adminRequest<AdminMutationResult>(`/rooms/${roomId}/members/remove`, 'post', { user_id: userId }),
   deleteRoom: (id: number, confirmId: number) =>
     adminRequest<AdminMutationResult>(`/rooms/${id}/delete`, 'post', { confirm_id: confirmId }),
   events: (params: PageQuery) => adminRequest<AdminPage<AdminEvent>>('/events', 'get', params),

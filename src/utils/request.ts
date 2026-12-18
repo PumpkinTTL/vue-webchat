@@ -1,6 +1,8 @@
 import axios from 'axios'
 import type { AxiosInstance, InternalAxiosRequestConfig, AxiosResponse } from 'axios'
 import { message } from 'ant-design-vue'
+import { clearUserInfo, getUserInfo, saveUserInfo } from '@/utils/storage'
+import type { UserInfo } from '@/utils/storage'
 
 // 创建axios实例
 const service: AxiosInstance = axios.create({
@@ -11,6 +13,42 @@ const service: AxiosInstance = axios.create({
     'Content-Type': 'application/json;charset=UTF-8'
   }
 })
+
+const RENEW_WINDOW_MS = 30 * 60 * 1000
+const renewalRequests = new WeakMap<InternalAxiosRequestConfig, string>()
+const requestTokens = new WeakMap<InternalAxiosRequestConfig, string | undefined>()
+let sessionCheck: Promise<void> | undefined
+let sessionRetry: { token: string; after: number } | undefined
+
+function needsRenewal(user: UserInfo) {
+  const deadline = user.tokenDeadline
+  return typeof deadline !== 'number' || !Number.isFinite(deadline) || deadline - Date.now() <= RENEW_WINDOW_MS
+}
+
+function rememberExpiry(response: AxiosResponse) {
+  const token = renewalRequests.get(response.config)
+  const remaining = Number(response.headers['x-token-remaining'])
+  if (!token || !Number.isFinite(remaining) || remaining <= 0) return
+  const user = getUserInfo()
+  if (user?.token !== token) return
+
+  const tokenDeadline = Date.now() + remaining * 1000
+  saveUserInfo({ ...user, tokenDeadline: Math.max(user.tokenDeadline || 0, tokenDeadline) })
+}
+
+/** 调用方复用连接心跳。普通时段只读本地时间，不发送 HTTP。 */
+export function keepSessionAlive(): Promise<void> {
+  if (sessionCheck) return sessionCheck
+  const user = getUserInfo()
+  if (!user?.token || !needsRenewal(user) || navigator.onLine === false
+    || (sessionRetry?.token === user.token && Date.now() < sessionRetry.after)) return Promise.resolve()
+
+  sessionRetry = { token: user.token, after: Date.now() + 60_000 }
+  sessionCheck = service.post('/user/session').then(() => {}).catch(() => {}).finally(() => {
+    sessionCheck = undefined
+  })
+  return sessionCheck
+}
 
 // 请求拦截器
 service.interceptors.request.use(
@@ -24,23 +62,14 @@ service.interceptors.request.use(
       }
     }
 
-    // 暂时注释掉 Authorization header，只使用 Cookie 传递 token
-    // 登录接口不需要添加 token
-    // const isLoginRequest = config.url?.includes('/user/login')
-
-    // if (!isLoginRequest) {
-    //   try {
-    //     const userInfo = localStorage.getItem('userInfo')
-    //     if (userInfo) {
-    //       const { token } = JSON.parse(userInfo)
-    //       if (token && config.headers) {
-    //         config.headers.Authorization = `Bearer ${token}`
-    //       }
-    //     }
-    //   } catch (error) {
-    //     console.error('获取token失败:', error)
-    //   }
-    // }
+    const user = getUserInfo()
+    requestTokens.set(config, user?.token)
+    const path = config.url?.split('?')[0]
+    if (user?.token && path?.startsWith('/') && !path.startsWith('//')
+      && !['/user/login', '/logAccess', '/checkAccess'].includes(path) && needsRenewal(user)) {
+      config.headers.set('X-Renew-Token', '1')
+      renewalRequests.set(config, user.token)
+    }
 
     return config
   },
@@ -54,10 +83,12 @@ service.interceptors.request.use(
 // 响应拦截器
 service.interceptors.response.use(
   (response: AxiosResponse) => {
+    rememberExpiry(response)
     // 直接返回响应的 data 部分（后端返回的 JSON 数据）
     return response.data
   },
   (error) => {
+    if (axios.isCancel(error)) return Promise.reject(error)
     // 对响应错误做点什么
     console.error('Response error:', error)
     
@@ -66,17 +97,20 @@ service.interceptors.response.use(
       
       // 优先处理 401 未授权错误
       if (status === 401) {
+        const token = getUserInfo()?.token
+        if (!token || token !== requestTokens.get(error.config)) return Promise.reject(error)
         console.error('登录已过期，请重新登录')
         // 清除token并跳转到登录页
-        localStorage.removeItem('userInfo')
+        clearUserInfo()
         // 显示提示
         message.error('登录已过期，请重新登录')
         // 延迟跳转，让用户看到提示
         setTimeout(() => {
-          window.location.href = '/login'
+          if (!getUserInfo()) window.location.href = '/login'
         }, 1500)
         return Promise.reject(error)
       }
+      rememberExpiry(error.response)
       
       // 如果后端返回了结构化的错误信息（包含 code 和 msg/message），直接返回
       // 这样前端可以通过 result.code 判断，而不是进入 catch 块

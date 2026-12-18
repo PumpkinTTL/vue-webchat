@@ -268,6 +268,17 @@
                 <span class="menu-label">聊天记录</span>
               </button>
 
+              <button v-if="currentRoom?.isPrivate && !currentRoom?.isKaraoke" class="menu-item" type="button"
+                @click="handleOpenNotes">
+                <span class="menu-icon menu-icon-history">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="5" y="3" width="15" height="18" rx="2" />
+                    <path d="M3 8h4m-4 4h4m-4 4h4m4-8h5m-5 4h5m-5 4h3" />
+                  </svg>
+                </span>
+                <span class="menu-label">双人笔记</span>
+              </button>
+
               <button class="menu-item" @click="$emit('voice-call')">
                 <div class="menu-icon menu-icon-call">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
@@ -302,25 +313,30 @@
                 <span class="menu-label">{{ currentRoom.lock === 1 ? '解锁' : '锁定' }}</span>
               </button>
 
-              <button class="menu-item" @click="handleClearSoft">
+              <button class="menu-item" title="把正常消息标记为软删除，可在之后恢复" @click="handleClearSoft">
                 <div class="menu-icon menu-icon-clear">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                   </svg>
                 </div>
-                <span class="menu-label">软删除</span>
+                <span class="menu-label">软清空</span>
               </button>
 
-              <button class="menu-item danger-item" @click="handleClearHard">
+              <button class="menu-item danger-item" title="仅物理清理已焚毁或已软删除的消息" :disabled="deletedCount === 0" @click="handleClearHard">
                 <div class="menu-icon menu-icon-danger">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2M10 11v6M14 11v6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                   </svg>
                 </div>
-                <span class="menu-label">物理删除</span>
+                <span class="menu-label">清理已焚毁</span>
               </button>
 
-              <button class="menu-item" @click="handleRestore" :disabled="deletedCount === 0">
+              <button
+                class="menu-item"
+                title="仅恢复软清空消息，不包含主动焚毁或撤回的消息"
+                @click="handleRestore"
+                :disabled="softClearCount === 0"
+              >
                 <div class="menu-icon menu-icon-restore">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path d="M3 12a9 9 0 019-9 9.75 9.75 0 016.74 2.74L21 8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -329,7 +345,7 @@
                     <path d="M3 21v-5h5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                   </svg>
                 </div>
-                <span class="menu-label">恢复 ({{ deletedCount }})</span>
+                <span class="menu-label">恢复软清空 ({{ softClearCount }})</span>
               </button>
             </div>
           </div>
@@ -385,6 +401,7 @@ interface Props {
   isAdmin?: boolean
   currentRoom?: any
   deletedCount?: number
+  softClearCount?: number
   recordingLevel?: number
   recordingSeconds?: number
   recordingReady?: boolean
@@ -398,6 +415,7 @@ const props = withDefaults(defineProps<Props>(), {
   isAdmin: false,
   currentRoom: null,
   deletedCount: 0,
+  softClearCount: 0,
   recordingLevel: 0,
   recordingSeconds: 0,
   recordingReady: false,
@@ -419,6 +437,7 @@ const emit = defineEmits<{
   clearRoom: [hardDelete: boolean]
   restoreRoom: []
   openHistory: []
+  openNotes: []
   'voice-call': []
 }>()
 
@@ -491,6 +510,11 @@ const closeAttachMenu = () => {
 const handleOpenHistory = () => {
   showAttachMenu.value = false
   emit('openHistory')
+}
+
+const handleOpenNotes = () => {
+  showAttachMenu.value = false
+  emit('openNotes')
 }
 
 // 切换表情选择器

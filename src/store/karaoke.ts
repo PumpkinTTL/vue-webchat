@@ -74,6 +74,33 @@ export const useKaraokeStore = defineStore('karaoke', () => {
   const peerState = ref<KaraokePeerState>('idle')
   const takeSeatLoading = ref(false)
   const errorMessage = ref<string>('')
+  let errorNoticeTimer: ReturnType<typeof setTimeout> | null = null
+  let errorNoticeSeq = 0
+
+  function cancelKaraokeErrorNotice() {
+    if (errorNoticeTimer) {
+      clearTimeout(errorNoticeTimer)
+      errorNoticeTimer = null
+    }
+    errorNoticeSeq++
+  }
+
+  function showKaraokeError(text: string, duration = 6000) {
+    cancelKaraokeErrorNotice()
+    errorMessage.value = text
+    if (duration <= 0) return
+    const seq = errorNoticeSeq
+    errorNoticeTimer = setTimeout(() => {
+      if (seq !== errorNoticeSeq) return
+      errorNoticeTimer = null
+      errorMessage.value = ''
+    }, duration)
+  }
+
+  function clearKaraokeError() {
+    cancelKaraokeErrorNotice()
+    errorMessage.value = ''
+  }
 
   const myId = computed(() => Number(userStore.userId))
   const mySeat = computed(() => seats.value.find((s) => Number(s.user_id) === myId.value) || null)
@@ -202,7 +229,7 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     const voiceCall = useVoiceCallStore()
     audioCtx = audioCtx || (await voiceCall.ensureAudioContextForKaraoke())
     if (!audioCtx) {
-      errorMessage.value = '音频引擎初始化失败'
+      showKaraokeError('音频引擎初始化失败')
       return null
     }
     engine = new KaraokeEngine(audioCtx, { preferElement: true })
@@ -244,8 +271,7 @@ export const useKaraokeStore = defineStore('karaoke', () => {
       } else {
         msg = `无法访问麦克风（${name || '未知错误'} @ ${where}）${inAppBrowser ? '；请改用 Safari 打开' : ''}`
       }
-      errorMessage.value = msg
-      message.error(msg, 8)
+      showKaraokeError(msg, 8000)
       void showMicDiagnostic(e, 'getUserMedia')
       console.error('[Karaoke] getUserMedia failed', {
         name,
@@ -269,8 +295,7 @@ export const useKaraokeStore = defineStore('karaoke', () => {
             ? '当前浏览器不支持麦克风，iOS 请用 Safari 打开'
             : '麦克风需要 HTTPS。iPhone 请用 https://webchat.bitlesu.com，不要用局域网 http 预览地址'
         )
-        errorMessage.value = err.message
-        message.error(err.message, 8)
+        showKaraokeError(err.message, 8000)
         void showMicDiagnostic(err, 'mediaDevices-unavailable')
         return false
       }
@@ -429,6 +454,7 @@ export const useKaraokeStore = defineStore('karaoke', () => {
 
   // ==================== 房间生命周期 ====================
   function resetRoomState() {
+    clearKaraokeError()
     phase.value = 'idle'
     song.value = null
     lines.value = []
@@ -669,8 +695,7 @@ export const useKaraokeStore = defineStore('karaoke', () => {
         countdownTimer = null
       }
       phase.value = 'idle'
-      errorMessage.value = e.message || '伴奏播放失败'
-      message.error(errorMessage.value)
+      showKaraokeError(e.message || '伴奏播放失败')
       return
     }
 
@@ -847,8 +872,7 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     ws.setOnKaraokeRoomState((data) => {
       if (data.open === false) {
         if (roomOpen.value) {
-          errorMessage.value = 'K 歌房未初始化'
-          message.error(errorMessage.value)
+          message.error('K 歌房未初始化', 6)
           exitRoom()
         }
         return
@@ -878,8 +902,7 @@ export const useKaraokeStore = defineStore('karaoke', () => {
             position_ms: data.position_ms,
             lead_ms: data.lead_ms,
           }).catch((e) => {
-            errorMessage.value = e?.message || '伴奏加载失败'
-            message.error(errorMessage.value)
+            showKaraokeError(e?.message || '伴奏加载失败')
           })
         } else {
           // 观众只展示歌曲/歌词，不本地播放伴奏，否则会和麦上声音叠在一起
@@ -936,8 +959,7 @@ export const useKaraokeStore = defineStore('karaoke', () => {
 
     ws.setOnKaraokeRoomSong((data) => {
       void prepareRoomSong(data).catch((e) => {
-        errorMessage.value = e?.message || '伴奏加载失败'
-        message.error(errorMessage.value)
+        showKaraokeError(e?.message || '伴奏加载失败')
         loadingSong.value = false
       })
     })
@@ -1002,8 +1024,7 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     })
 
     ws.setOnKaraokeError((data) => {
-      errorMessage.value = data.msg || 'K 歌操作失败'
-      message.error(errorMessage.value)
+      showKaraokeError(data.msg || 'K 歌操作失败')
       if (data.code === 'seat_taken' || data.code === 'busy') {
         ws.karaokeRoomQuery()
       }
@@ -1037,6 +1058,7 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     peerState,
     takeSeatLoading,
     errorMessage,
+    clearError: clearKaraokeError,
     myId,
     mySeat,
     peerSeat,

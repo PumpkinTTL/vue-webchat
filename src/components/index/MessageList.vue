@@ -44,19 +44,22 @@
       </div>
 
       <!-- 消息项 - 使用 animationKey 或 id 作为 key -->
-      <MessageItem 
-        v-for="message in messages" 
-        :key="message.animationKey || message.id" 
-        :message="message"
-        :upload-progress="uploadProgress?.[message.id]"
-        @reply="handleReply"
-        @burn="handleBurn"
-        @edit="handleEdit"
-        @resend="handleResend"
-        @sync="handleSync"
-        @voice-call="handleVoiceCall"
-        @scroll-to-message="handleScrollToMessage"
-      />
+      <template v-for="item in timelineItems" :key="item.msg.animationKey || item.msg.id">
+        <div v-if="item.dividerLabel" class="message-time-divider">
+          <span>{{ item.dividerLabel }}</span>
+        </div>
+        <MessageItem
+          :message="item.msg"
+          :upload-progress="uploadProgress?.[item.msg.id]"
+          @reply="handleReply"
+          @burn="handleBurn"
+          @edit="handleEdit"
+          @resend="handleResend"
+          @sync="handleSync"
+          @voice-call="handleVoiceCall"
+          @scroll-to-message="handleScrollToMessage"
+        />
+      </template>
     </div>
 
     <!-- 回到底部按钮 -->
@@ -87,14 +90,16 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, nextTick } from 'vue'
+import { computed, ref, onMounted, onUnmounted, nextTick } from 'vue'
 import { message as antMessage } from 'ant-design-vue'
 import MessageItem from './MessageItem.vue'
 import { useReadStatus } from '@/composables/useReadStatus'
 import type { ChatMessageItem as Message } from '@/store/chat'
+import { buildMessageTimeline } from '@/utils/messageTimeline'
 
 interface Props {
   messages: Message[]
+  roomId?: number
   loading?: boolean
   hasMore?: boolean
   loadingMore?: boolean
@@ -105,6 +110,7 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  roomId: 0,
   loading: false,
   hasMore: false,
   loadingMore: false,
@@ -135,7 +141,18 @@ const isAutoScrolling = ref(false)
 let autoLoadRound = 0 // 引用跳转时自动加载历史的轮次计数
 
 // 已读状态管理
-const { initObserver, observeMessageElement, observeMessages, observeAllUnreadMessages, cleanup } = useReadStatus()
+const {
+  initObserver,
+  observeMessageElement,
+  observeMessages,
+  observeAllUnreadMessages,
+  rescanVisibleMessages,
+  cleanup
+} = useReadStatus(
+  () => Number(props.roomId) || 0
+)
+
+const timelineItems = computed(() => buildMessageTimeline(props.messages))
 
 const scrollToBottom = (smooth = true) => {
   if (!messageContainer.value) return
@@ -402,7 +419,7 @@ const handleVisibilityChange = () => {
   if (document.visibilityState === 'visible' && messageContainer.value) {
     // 延迟执行，确保DOM已更新
     nextTick(() => {
-      observeAllUnreadMessages(messageContainer.value!)
+      rescanVisibleMessages(messageContainer.value!)
     })
   }
 }
@@ -412,6 +429,7 @@ onMounted(() => {
     messageContainer.value.addEventListener('scroll', handleScroll, { passive: true })
     // 监听页面可见性变化
     document.addEventListener('visibilitychange', handleVisibilityChange)
+    window.addEventListener('pageshow', handleVisibilityChange)
     nextTick(() => {
       scrollToBottom(false)
       // 初始化已读检测
@@ -427,6 +445,7 @@ onUnmounted(() => {
   }
   // 移除页面可见性监听
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+  window.removeEventListener('pageshow', handleVisibilityChange)
   // 清理已读检测
   cleanup()
 })
@@ -461,12 +480,40 @@ defineExpose({ scrollToBottom, scrollToBottomWithHistory, scrollToMessage, obser
   }
 }
 
+.message-time-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 14px 0 10px;
+  color: $text-tertiary;
+  font-size: $font-size-xs;
+  font-variant-numeric: tabular-nums;
+
+  &::before,
+  &::after {
+    content: '';
+    width: 28px;
+    height: 1px;
+    background: $border-light;
+  }
+}
+
 // 深色模式适配
 .dark-mode .message-list {
   background-color: $chat-canvas-dark;
 
   &::-webkit-scrollbar-thumb {
     background: rgba(148, 163, 184, 0.4);
+  }
+}
+
+.dark-mode .message-time-divider {
+  color: $text-tertiary-dark;
+
+  &::before,
+  &::after {
+    background: $border-base-dark;
   }
 }
 

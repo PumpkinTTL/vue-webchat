@@ -1,0 +1,341 @@
+// ============================================================
+// Chat Room V2 · 方案一：温润纸感 · 无框线暖色阶扁平设计令牌
+// 原则：层级优先靠「暖纸色阶差」建立，极少用线，绝不出现黑框与硬描边
+// ============================================================
+
+.v2-root {
+  --v2-header-h: 60px;
+  --v2-chat-px: 24px;
+  --v2-chat-max: 820px;
+  --v2-avatar-msg: 34px;
+  --v2-avatar-gap: 10px;
+  --v2-msg-indent: 44px;
+
+  // 纯净通透浅色色阶（L-型外骨架 #F4F4F2 完整包裹纯白内嵌圆角卡片 #FFFFFF，超轻柔悬停/选中底色，零浮雕）
+  --v2-bg-frame: #F4F4F2;
+  --v2-bg-rail: transparent;
+  --v2-bg-sidebar: #FFFFFF;
+  --v2-bg-canvas: #FFFFFF;
+  --v2-bg-chat: #FFFFFF;
+  --v2-bg-elevated: #F6F6F4;
+  --v2-bg-surface: #FFFFFF;
+  --v2-bg-frame-pill: rgba(0, 0, 0, 0.03);
+  --v2-bg-frame-pill-hover: rgba(0, 0, 0, 0.055);
+  --v2-bubble-other-bg: #F3F3F1;
+  --v2-bubble-other-border: transparent;
+  --v2-bubble-shadow: none;
+  --v2-shadow-stage: none;
+  --v2-bg-active: rgba(0, 0, 0, 0.038);
+  --v2-bg-hover: rgba(0, 0, 0, 0.024);
+  --v2-bg-pill: rgba(0, 0, 0, 0.028);
+  --v2-bg-pill-hover: rgba(0, 0, 0, 0.05);
+
+  // 文字阶梯（纯净中性深炭）
+  --v2-ink-1: #1C1C1B;
+  --v2-ink-2: #5F5F5C;
+  --v2-ink-3: #8E8E89;
+  --v2-ink-on-accent: #FFFFFF;
+
+  // 超细腻中性发丝线（轻柔不抢戏，无粗重黑线感）
+  --v2-line: rgba(0, 0, 0, 0.044);
+  --v2-line-strong: rgba(0, 0, 0, 0.068);
+  --v2-shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.08), 0 1px 4px rgba(0, 0, 0, 0.04);
+  --v2-shadow-dock: 0 4px 16px rgba(0, 0, 0, 0.06);
+
+  // 默认主色：沉静绒感抹茶绿（#67895A + 纯净白字 #FFFFFF，与 Claude 橙同一质感层级，不发粉不刺眼）
+  --v2-accent: #67895A;
+  --v2-accent-hover: #5A7A4E;
+  --v2-accent-soft: rgba(103, 137, 90, 0.11);
+  --v2-accent-ink: #4E6F42;
+
+  --v2-bubble-me-bg: #67895A;
+  --v2-bubble-me-border: transparent;
+  --v2-bubble-me-ink: #FFFFFF;
+  --v2-bubble-me-ink-muted: rgba(255, 255, 255, 0.78);
+  --v2-bubble-me-surface: rgba(255, 255, 255, 0.16);
+  --v2-bubble-me-surface-hover: rgba(255, 255, 255, 0.24);
+  --v2-bubble-me-track: rgba(255, 255, 255, 0.26);
+
+  // 克制功能点缀色
+  --v2-rose: #B86B6B;
+  --v2-rose-soft: rgba(184, 107, 107, 0.11);
+  --v2-sage: #47856A;
+  --v2-sage-soft: rgba(71, 133, 106, 0.11);
+  --v2-ochre: #A97942;
+  --v2-ochre-soft: rgba(169, 121, 66, 0.11);
+  --v2-slate: #4F687D;
+  --v2-slate-soft: rgba(79, 104, 125, 0.11);
+  --v2-danger: #C25151;
+  --v2-danger-soft: rgba(194, 81, 81, 0.11);
+
+  // 房间与用户首字头像柔和纸感色阶（纯平无渐变浮雕）
+  --v2-av-warm-bg: #E5DCD0;
+  --v2-av-warm-ink: #5A4B3C;
+  --v2-av-private-bg: #EFE0DA;
+  --v2-av-private-ink: #774B42;
+  --v2-av-sage-bg: #DFE7E3;
+  --v2-av-sage-ink: #3A574D;
+  --v2-av-stone-bg: #E8E3D9;
+  --v2-av-stone-ink: #595146;
+
+  --v2-font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --v2-font-serif: "Songti SC", "Noto Serif SC", Georgia, serif;
+}
+
+.v2-root[data-v2-accent="mist"] {
+  // Claude 原生品牌暖陶橙（#D97757 官方经典暖橘，温和通透不沉闷）
+  --v2-accent: #D97757;
+  --v2-accent-hover: #CC6A4B;
+  --v2-accent-soft: rgba(217, 119, 87, 0.14);
+  --v2-accent-ink: #C66242;
+
+  --v2-bubble-me-bg: #D97757;
+  --v2-bubble-me-border: transparent;
+  --v2-bubble-me-ink: #FFFFFF;
+  --v2-bubble-me-ink-muted: rgba(255, 255, 255, 0.78);
+  --v2-bubble-me-surface: rgba(255, 255, 255, 0.16);
+  --v2-bubble-me-surface-hover: rgba(255, 255, 255, 0.24);
+  --v2-bubble-me-track: rgba(255, 255, 255, 0.26);
+}
+
+.v2-root[data-v2-accent="ink"] {
+  --v2-accent: #433C35;
+  --v2-accent-hover: #352F29;
+  --v2-accent-soft: rgba(67, 60, 53, 0.095);
+  --v2-accent-ink: #433C35;
+
+  --v2-bubble-me-bg: #433C35;
+  --v2-bubble-me-border: transparent;
+  --v2-bubble-me-ink: #FAF8F4;
+  --v2-bubble-me-ink-muted: rgba(250, 248, 244, 0.72);
+  --v2-bubble-me-surface: rgba(250, 248, 244, 0.14);
+  --v2-bubble-me-surface-hover: rgba(250, 248, 244, 0.22);
+  --v2-bubble-me-track: rgba(250, 248, 244, 0.24);
+}
+
+// Codex 风格纯粹深色模式（#181818 外骨架 + 完整一体化 #141414 圆角容器 + 超轻柔悬停底色，零浮雕）
+.dark-mode {
+  .v2-root {
+    --v2-bg-frame: #181818;
+    --v2-bg-rail: transparent;
+    --v2-bg-sidebar: #141414;
+    --v2-bg-canvas: #141414;
+    --v2-bg-chat: #141414;
+    --v2-bg-elevated: #1D1D1D;
+    --v2-bg-surface: #1F1F1F;
+    --v2-bg-frame-pill: rgba(255, 255, 255, 0.042);
+    --v2-bg-frame-pill-hover: rgba(255, 255, 255, 0.072);
+    --v2-bubble-other-bg: #222222;
+    --v2-bubble-other-border: transparent;
+    --v2-bubble-shadow: none;
+    --v2-shadow-stage: none;
+    --v2-bg-active: rgba(255, 255, 255, 0.055);
+    --v2-bg-hover: rgba(255, 255, 255, 0.032);
+    --v2-bg-pill: rgba(255, 255, 255, 0.042);
+    --v2-bg-pill-hover: rgba(255, 255, 255, 0.068);
+
+    --v2-ink-1: #ECECEC;
+    --v2-ink-2: #A0A0A0;
+    --v2-ink-3: #6E6E6E;
+    --v2-ink-on-accent: #FFFFFF;
+
+    --v2-line: rgba(255, 255, 255, 0.048);
+    --v2-line-strong: rgba(255, 255, 255, 0.075);
+    --v2-shadow-popover: 0 10px 26px rgba(0, 0, 0, 0.42);
+    --v2-shadow-dock: 0 6px 18px rgba(0, 0, 0, 0.32);
+
+    --v2-accent: #5C7F50;
+    --v2-accent-hover: #6B905E;
+    --v2-accent-soft: rgba(103, 137, 90, 0.16);
+    --v2-accent-ink: #A5C999;
+
+    --v2-bubble-me-bg: #55754A;
+    --v2-bubble-me-border: transparent;
+    --v2-bubble-me-ink: #FFFFFF;
+    --v2-bubble-me-ink-muted: rgba(255, 255, 255, 0.78);
+    --v2-bubble-me-surface: rgba(255, 255, 255, 0.15);
+    --v2-bubble-me-surface-hover: rgba(255, 255, 255, 0.22);
+    --v2-bubble-me-track: rgba(255, 255, 255, 0.24);
+
+    --v2-rose: #D68C8C;
+    --v2-rose-soft: rgba(214, 140, 140, 0.15);
+    --v2-sage: #69AE8E;
+    --v2-sage-soft: rgba(105, 174, 142, 0.15);
+    --v2-ochre: #CFA068;
+    --v2-ochre-soft: rgba(207, 160, 104, 0.15);
+    --v2-slate: #89ABC7;
+    --v2-slate-soft: rgba(137, 171, 199, 0.15);
+    --v2-danger: #E07878;
+    --v2-danger-soft: rgba(224, 120, 120, 0.15);
+
+    --v2-av-warm-bg: #2C2721;
+    --v2-av-warm-ink: #D8CBB8;
+    --v2-av-private-bg: #312423;
+    --v2-av-private-ink: #DFABA8;
+    --v2-av-sage-bg: #222D28;
+    --v2-av-sage-ink: #9BCBB4;
+    --v2-av-stone-bg: #292622;
+    --v2-av-stone-ink: #C9C1B6;
+  }
+
+  .v2-root[data-v2-accent="mist"] {
+    --v2-accent: #D97757;
+    --v2-accent-hover: #E38566;
+    --v2-accent-soft: rgba(217, 119, 87, 0.19);
+    --v2-accent-ink: #EE9D80;
+
+    --v2-bubble-me-bg: #D97757;
+    --v2-bubble-me-border: transparent;
+    --v2-bubble-me-ink: #FFFFFF;
+    --v2-bubble-me-ink-muted: rgba(255, 255, 255, 0.78);
+    --v2-bubble-me-surface: rgba(255, 255, 255, 0.16);
+    --v2-bubble-me-surface-hover: rgba(255, 255, 255, 0.24);
+    --v2-bubble-me-track: rgba(255, 255, 255, 0.26);
+  }
+
+  .v2-root[data-v2-accent="ink"] {
+    --v2-accent: #3A3A38;
+    --v2-accent-hover: #4A4A47;
+    --v2-accent-soft: rgba(255, 255, 255, 0.10);
+    --v2-accent-ink: #DCDCD8;
+
+    --v2-bubble-me-bg: #2C2C2A;
+    --v2-bubble-me-border: transparent;
+    --v2-bubble-me-ink: #F4F4F2;
+    --v2-bubble-me-ink-muted: rgba(244, 244, 242, 0.66);
+    --v2-bubble-me-surface: rgba(244, 244, 242, 0.11);
+    --v2-bubble-me-surface-hover: rgba(244, 244, 242, 0.18);
+    --v2-bubble-me-track: rgba(244, 244, 242, 0.20);
+  }
+}
+
+// V2 内部重置：彻底消除浏览器默认矩形框线、点击聚焦黑框、移动触控灰块与 AntD reset.css 污染
+.v2-root,
+.v2-root * {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.v2-root {
+  h1, h2, h3, h4, p, ul, ol, li, figure {
+    margin: 0;
+    padding: 0;
+  }
+
+  ul, ol {
+    list-style: none;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  button,
+  a,
+  input,
+  textarea,
+  select,
+  [tabindex],
+  [role="button"] {
+    font-family: var(--v2-font-sans);
+    outline: none !important;
+    -webkit-tap-highlight-color: transparent;
+
+    &:focus,
+    &:focus-visible,
+    &:active {
+      outline: none !important;
+    }
+  }
+
+  // 原生共享按钮与表单原语（无硬黑框）
+  .v2-btn {
+    height: 36px;
+    padding: 0 16px;
+    border-radius: 10px;
+    border: none;
+    font-size: 13.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+
+    &--primary {
+      background: var(--v2-accent);
+      color: var(--v2-ink-on-accent);
+
+      &:hover:not(:disabled) {
+        background: var(--v2-accent-hover);
+      }
+    }
+
+    &--ghost {
+      background: var(--v2-bg-pill);
+      color: var(--v2-ink-1);
+
+      &:hover:not(:disabled) {
+        background: var(--v2-bg-pill-hover);
+      }
+    }
+
+    &--danger {
+      background: var(--v2-danger);
+      color: #FAF8F4;
+
+      &:hover:not(:disabled) {
+        filter: brightness(0.94);
+      }
+    }
+  }
+
+  .v2-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+
+    > span {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--v2-ink-2);
+    }
+
+    input,
+    textarea {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--v2-line);
+      background: var(--v2-bg-canvas);
+      color: var(--v2-ink-1);
+      font-size: 13.5px;
+      line-height: 1.5;
+      transition: background-color 140ms ease, border-color 140ms ease;
+
+      &::placeholder {
+        color: var(--v2-ink-3);
+      }
+
+      &:focus {
+        border-color: var(--v2-line-strong);
+        background: var(--v2-bg-surface);
+      }
+    }
+
+    textarea {
+      resize: none;
+    }
+  }
+}
+
+.v2-theme-switching,
+.v2-theme-switching * {
+  transition: none !important;
+}

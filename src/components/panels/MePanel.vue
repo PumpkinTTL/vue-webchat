@@ -65,6 +65,14 @@
           </div>
           <a class="me-link" href="/admin" target="_blank" rel="noopener">打开后台</a>
         </div>
+
+        <div class="me-row">
+          <div class="me-row__text">
+            <strong>V2 界面</strong>
+            <span>温润纸感的新版聊天工作台</span>
+          </div>
+          <router-link class="me-link" to="/">切换到 V2</router-link>
+        </div>
       </div>
     </div>
   </section>

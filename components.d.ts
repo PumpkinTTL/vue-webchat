@@ -52,6 +52,7 @@ declare module 'vue' {
     OnlineSongImport: typeof import('./src/components/karaoke/OnlineSongImport.vue')['default']
     ProfileEditModal: typeof import('./src/components/common/ProfileEditModal.vue')['default']
     RoomList: typeof import('./src/components/index/RoomList.vue')['default']
+    RoomNotesPanel: typeof import('./src/components/index/RoomNotesPanel.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     SongPicker: typeof import('./src/components/karaoke/SongPicker.vue')['default']

@@ -395,6 +395,7 @@ import { ref, computed } from 'vue'
 import { message as antMessage, Modal } from 'ant-design-vue'
 import { formatDuration } from '@/utils/video'
 import { separateTextAndUrls } from '@/utils/linkParser'
+import { formatMessageClock } from '@/utils/messageTimeline'
 import AudioPlayer from './AudioPlayer.vue'
 import UploadProgress from '@/components/common/UploadProgress.vue'
 import { claimPlayback } from '@/utils/mediaPlayback'
@@ -584,10 +585,7 @@ const replyQuoteText = computed(() => {
 })
 
 const formatTime = (time: Date | string) => {
-  const date = time instanceof Date ? time : new Date(time)
-  const hours = date.getHours().toString().padStart(2, '0')
-  const minutes = date.getMinutes().toString().padStart(2, '0')
-  return `${hours}:${minutes}`
+  return formatMessageClock(time)
 }
 
 const formatFileSize = (bytes?: number) => {

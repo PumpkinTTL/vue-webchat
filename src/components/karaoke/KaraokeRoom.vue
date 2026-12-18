@@ -14,6 +14,7 @@ import type { ReverbPreset } from '@/audio/reverbIR'
 
 interface Props {
   roomName?: string
+  ui?: 'v1' | 'v2'
 }
 
 defineProps<Props>()
@@ -328,7 +329,7 @@ async function sendBarrage() {
 <template>
   <Teleport to="body">
     <Transition name="k-room-fade">
-      <div v-if="roomOpen" class="k-room">
+      <div v-if="roomOpen" class="k-room" :class="{ 'v2-root': ui === 'v2' }">
         <div class="k-room__panel">
           <header class="k-top">
             <button class="k-back" @click="emit('close')">
@@ -485,7 +486,14 @@ async function sendBarrage() {
                 </div>
               </div>
 
-              <div v-if="errorMessage" class="k-error">{{ errorMessage }}</div>
+              <div v-if="errorMessage" class="k-error" role="alert">
+                <span>{{ errorMessage }}</span>
+                <button type="button" class="k-error__close" aria-label="关闭提示" @click="karaoke.clearError()">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                    <path d="M18 6 6 18M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
             </section>
 
             <aside class="k-side">
@@ -734,6 +742,19 @@ async function sendBarrage() {
   --k-text-2: #{$text-secondary-dark};
   --k-text-3: #{$text-tertiary-dark};
   --k-shadow: #{$box-shadow-lg-dark};
+}
+
+.k-room.v2-root {
+  --k-page: var(--v2-bg-canvas);
+  --k-card: var(--v2-bg-elevated);
+  --k-border: var(--v2-line-strong);
+  --k-border-light: var(--v2-line);
+  --k-text: var(--v2-ink-1);
+  --k-text-2: var(--v2-ink-2);
+  --k-text-3: var(--v2-ink-3);
+  --k-shadow: var(--v2-shadow-popover);
+  background: rgba(28, 24, 20, 0.46);
+  backdrop-filter: blur(12px);
 }
 
 .k-room__panel {
@@ -1331,11 +1352,45 @@ async function sendBarrage() {
 .k-error {
   flex-shrink: 0;
   padding: $spacing-sm $spacing-md;
+  padding-right: 7px;
   border-radius: $border-radius-base;
   background: rgba($danger-color, 0.08);
   color: $danger-color;
   font-size: $font-size-xs;
-  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+}
+
+.k-error__close {
+  width: 26px;
+  height: 26px;
+  padding: 6px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color $transition-fast;
+
+  svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  &:hover {
+    background: rgba($danger-color, 0.12);
+  }
+
+  &:focus-visible {
+    outline: 2px solid $danger-color;
+    outline-offset: 1px;
+  }
 }
 
 .k-side {

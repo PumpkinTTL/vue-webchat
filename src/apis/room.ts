@@ -2,6 +2,11 @@
  * 房间相关 API
  */
 import request from '@/utils/request'
+import type {
+  ClearRoomMessageOptions,
+  DeletedMessageStats,
+  MessageDeleteSource
+} from '@/types/messageDeletion'
 
 export interface Room {
   id: number
@@ -31,6 +36,33 @@ export interface JoinRoomParams {
 export interface RoomListResponse {
   total: number
   list: Room[]
+}
+
+export interface RoomNoteDraft {
+  title: string
+  content: string
+  link: string
+}
+
+export interface RoomNote extends Omit<RoomNoteDraft, 'link'> {
+  id: number
+  author_id: number
+  author_name: string | null
+  link: string | null
+  created_at: string
+}
+
+export function getRoomNotes(roomId: number, before: number | null, signal: AbortSignal) {
+  return request<{ code: number; msg?: string; data?: { notes: RoomNote[]; next: number | null } }>({
+    url: `/room/${roomId}/notes`,
+    method: 'get',
+    params: { before },
+    signal,
+  })
+}
+
+export function createRoomNote(roomId: number, data: RoomNoteDraft) {
+  return request<{ code: number; msg?: string }>({ url: `/room/${roomId}/notes`, method: 'post', data })
 }
 
 /**
@@ -163,22 +195,26 @@ export function toggleRoomLock(roomId: number, lock: 0 | 1) {
 /**
  * 清理房间消息
  */
-export function clearRoomMessages(roomId: number, hardDelete: boolean = false) {
+export function clearRoomMessages(roomId: number, hardDelete: boolean = false, options?: ClearRoomMessageOptions) {
   return request<{ code: number; msg: string; data: { deleted_messages: number; deleted_files: number; hard_delete: boolean } }>({
     url: '/message/clearRoom',
     method: 'post',
-    data: { room_id: roomId, hard_delete: hardDelete }
+    data: {
+      room_id: roomId,
+      hard_delete: hardDelete,
+      ...(hardDelete && options ? options : {})
+    }
   })
 }
 
 /**
  * 恢复房间消息
  */
-export function restoreRoomMessages(roomId: number) {
+export function restoreRoomMessages(roomId: number, deleteSource: MessageDeleteSource = 'soft_clear') {
   return request<{ code: number; msg: string; data: { restored_messages: number } }>({
     url: '/message/restoreRoom',
     method: 'post',
-    data: { room_id: roomId }
+    data: { room_id: roomId, delete_source: deleteSource }
   })
 }
 
@@ -186,7 +222,7 @@ export function restoreRoomMessages(roomId: number) {
  * 获取房间软删除消息数量
  */
 export function getDeletedMessagesCount(roomId: number) {
-  return request<{ code: number; data: { count: number } }>({
+  return request<{ code: number; data: DeletedMessageStats }>({
     url: '/message/deletedCount',
     method: 'get',
     params: { room_id: roomId }

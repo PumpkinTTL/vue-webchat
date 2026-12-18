@@ -7,6 +7,7 @@ export interface UserInfo {
   nick_name: string
   avatar: string
   token: string
+  tokenDeadline?: number
 }
 
 export interface LoginCredentials {

@@ -14,10 +14,20 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/',
+    alias: '/v2',
+    name: 'HomeV2',
+    component: () => import('@/v2/views/V2Index.vue'),
+    meta: {
+      title: '聊天',
+      requiresAuth: true
+    }
+  },
+  {
+    path: '/v1',
     name: 'Home',
     component: () => import('@/views/Index.vue'),
     meta: {
-      title: '聊天',
+      title: '经典聊天 V1',
       requiresAuth: true
     }
   },

@@ -1,5 +1,5 @@
 <template>
-  <div class="official-login">
+  <div class="official-login v2-root v2-login">
     <!-- Single unified card with brand content on left and form on right -->
     <div class="unified-login-card">
       <!-- Left side - Brand content (hidden on mobile) -->
@@ -154,7 +154,6 @@
             <a-checkbox v-model:checked="formState.rememberMe">
               记住登录状态
             </a-checkbox>
-            <a href="javascript:void(0)" class="forgot-link" @click.prevent>忘记密码？</a>
           </div>
 
           <div class="submit-group animate__animated animate__fadeInUp" style="animation-delay: 0.7s">
@@ -182,40 +181,18 @@
           </div>
         </a-form>
 
-        <div class="form-footer animate__animated animate__fadeIn" style="animation-delay: 0.8s">
-          <div class="divider">
-            <span>或</span>
-          </div>
-          
-          <div class="social-login">
-            <button class="social-btn" type="button">
-              <svg viewBox="0 0 24 24" fill="currentColor">
-                <path d="M12 2C6.477 2 2 6.477 2 12c0 4.991 3.657 9.128 8.438 9.879V14.89h-2.54V12h2.54V9.797c0-2.506 1.492-3.89 3.777-3.89 1.094 0 2.238.195 2.238.195v2.46h-1.26c-1.243 0-1.63.771-1.63 1.562V12h2.773l-.443 2.89h-2.33v6.989C18.343 21.129 22 16.99 22 12c0-5.523-4.477-10-10-10z"/>
-              </svg>
-            </button>
-            <button class="social-btn" type="button">
-              <svg viewBox="0 0 24 24" fill="currentColor">
-                <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-                <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-                <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
-                <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
-              </svg>
-            </button>
-            <button class="social-btn" type="button">
-              <svg viewBox="0 0 24 24" fill="currentColor">
-                <path d="M12 2C6.477 2 2 6.477 2 12c0 4.42 2.865 8.17 6.839 9.49.5.092.682-.217.682-.482 0-.237-.008-.866-.013-1.7-2.782.603-3.369-1.34-3.369-1.34-.454-1.156-1.11-1.463-1.11-1.463-.908-.62.069-.608.069-.608 1.003.07 1.531 1.03 1.531 1.03.892 1.529 2.341 1.087 2.91.831.092-.646.35-1.086.636-1.336-2.22-.253-4.555-1.11-4.555-4.943 0-1.091.39-1.984 1.029-2.683-.103-.253-.446-1.27.098-2.647 0 0 .84-.269 2.75 1.025A9.578 9.578 0 0112 6.836c.85.004 1.705.114 2.504.336 1.909-1.294 2.747-1.025 2.747-1.025.546 1.377.203 2.394.1 2.647.64.699 1.028 1.592 1.028 2.683 0 3.842-2.339 4.687-4.566 4.935.359.309.678.919.678 1.852 0 1.336-.012 2.415-.012 2.743 0 .267.18.578.688.48C19.138 20.167 22 16.418 22 12c0-5.523-4.477-10-10-10z"/>
-              </svg>
-            </button>
-          </div>
-        </div>
       </div>
     </div>
+    <V2FeedbackHost />
   </div>
 </template>
 
 <script setup lang="ts">
 import { reactive, ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
+import '@/v2/styles/v2-theme.scss'
+import V2FeedbackHost from '@/v2/components/base/V2FeedbackHost.vue'
+import { v2Toast } from '@/v2/composables/useV2Feedback'
 import { login, logAccess } from '@/apis/auth'
 import { getRealIpFromThirdParty } from '@/utils/ip'
 import {
@@ -224,7 +201,6 @@ import {
   getLoginCredentials,
   clearLoginCredentials
 } from '@/utils/storage'
-import { Message } from '@/utils/message'
 
 const router = useRouter()
 
@@ -291,7 +267,7 @@ const handleLogin = async () => {
     if (result.code === 0) {
       if (!result.token) {
         console.error('❌ 后端未返回token')
-        Message.error('登录失败：未获取到token')
+        v2Toast.error('登录失败：未获取到 token')
         return
       }
 
@@ -299,7 +275,10 @@ const handleLogin = async () => {
         id: result.data.id,
         nick_name: result.data.nick_name,
         avatar: result.data.avatar,
-        token: result.token
+        token: result.token,
+        tokenDeadline: typeof result.token_expires_at === 'number' && typeof result.server_time === 'number'
+          ? Date.now() + (result.token_expires_at - result.server_time) * 1000
+          : undefined,
       }
 
       saveUserInfo(userInfo)
@@ -313,7 +292,7 @@ const handleLogin = async () => {
         clearLoginCredentials()
       }
 
-      Message.success('登录成功')
+      v2Toast.success('登录成功')
       
       // 延迟跳转，确保消息显示
       setTimeout(() => {
@@ -321,16 +300,16 @@ const handleLogin = async () => {
       }, 500)
     } else if (result.code === 403) {
       // 账号已封禁，跳转到道别页面
-      Message.error('账号无限期停用')
+      v2Toast.error('账号无限期停用')
       setTimeout(() => {
         window.location.href = '/farewell.html'
       }, 1500)
     } else {
-      Message.error(result.msg || '登录失败')
+      v2Toast.error(result.msg || '登录失败')
     }
   } catch (error: any) {
     console.error('❌ 登录请求失败:', error)
-    Message.error('请求失败：' + (error.message || '未知错误'))
+    v2Toast.error('请求失败：' + (error.message || '未知错误'))
   } finally {
     loading.value = false
   }

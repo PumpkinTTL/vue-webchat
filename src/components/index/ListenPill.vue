@@ -1,7 +1,11 @@
 <template>
   <!-- 一起听：右下角悬浮胶囊（小播放器卡片）。会话进行中常驻。 -->
   <Transition name="lp-pop">
-    <div v-if="active" class="lp-pill" :class="{ 'lp-pill--expanded': expanded }">
+    <div
+      v-if="active"
+      class="lp-pill"
+      :class="{ 'lp-pill--expanded': expanded, 'lp-pill--v2': variant === 'v2' }"
+    >
       <!-- 尾部隐藏的音频宿主（真正播放的元素） -->
       <audio
         ref="audioRef"
@@ -55,13 +59,34 @@
                 <path d="M15.5 8.5a5 5 0 010 7" />
               </svg>
             </span>
-            <a-slider class="lp-volume__slider" :value="volume" :min="0" :max="1" :step="0.01" :tooltip-open="false" @change="onVolume" />
+            <input
+              v-if="variant === 'v2'"
+              class="lp-volume__native"
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              :value="volume"
+              aria-label="一起听音量"
+              @input="onVolumeInput"
+            />
+            <a-slider
+              v-else
+              class="lp-volume__slider"
+              :value="volume"
+              :min="0"
+              :max="1"
+              :step="0.01"
+              :tooltip-open="false"
+              @change="onVolume"
+            />
           </div>
           <div class="lp-status">
             <span class="lp-dot"></span>
             <span>{{ partnerName }} 同步中</span>
           </div>
-          <a-button block danger size="small" @click="exit">退出一起听</a-button>
+          <button v-if="variant === 'v2'" type="button" class="lp-exit" @click="exit">退出一起听</button>
+          <a-button v-else block danger size="small" @click="exit">退出一起听</a-button>
         </div>
       </Transition>
     </div>
@@ -71,6 +96,8 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useListenStore } from '@/store/listen'
+
+withDefaults(defineProps<{ variant?: 'v1' | 'v2' }>(), { variant: 'v1' })
 
 const listenStore = useListenStore()
 
@@ -128,6 +155,10 @@ const startDrag = (e: MouseEvent) => {
 }
 
 const onVolume = (v: number) => listenStore.setVolume(v)
+const onVolumeInput = (e: Event) => {
+  const value = Number((e.target as HTMLInputElement).value)
+  if (Number.isFinite(value)) onVolume(value)
+}
 const exit = () => listenStore.end()
 
 const bind = () => {
@@ -342,4 +373,96 @@ onBeforeUnmount(() => {
 .dark-mode .lp-status { color: $text-tertiary-dark; }
 .dark-mode .lp-btn--chev { color: $text-tertiary-dark; }
 .dark-mode .lp-btn:hover { background: rgba($primary-lighter, 0.14); }
+
+.lp-pill.lp-pill--v2 {
+  right: 16px;
+  bottom: calc(94px + env(safe-area-inset-bottom, 0px));
+  width: min(312px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  padding: 11px 13px 12px;
+  border: 1px solid var(--v2-line-strong);
+  border-radius: 18px;
+  background: var(--v2-bg-elevated);
+  box-shadow: var(--v2-shadow-popover);
+  color: var(--v2-ink-1);
+
+  .lp-eq {
+    background: var(--v2-accent);
+    color: var(--v2-ink-on-accent);
+  }
+
+  .lp-eq.is-playing {
+    animation: v2-lp-breathe 1.6s ease-in-out infinite;
+  }
+
+  .lp-name { color: var(--v2-ink-1); }
+  .lp-time,
+  .lp-status,
+  .lp-volume__icon,
+  .lp-btn--chev { color: var(--v2-ink-3); }
+
+  .lp-btn {
+    color: var(--v2-accent-ink);
+    &:hover { background: var(--v2-accent-soft); }
+  }
+
+  .lp-track { background: var(--v2-bg-pill); }
+
+  .lp-bar {
+    background: linear-gradient(90deg, var(--v2-accent), var(--v2-accent-hover));
+  }
+
+  .lp-thumb {
+    border-color: var(--v2-accent);
+    background: var(--v2-bg-surface);
+    box-shadow: 0 1px 4px rgba(48, 39, 27, 0.22);
+  }
+
+  .lp-more { border-color: var(--v2-line); }
+
+  .lp-dot {
+    background: var(--v2-sage);
+    box-shadow: 0 0 0 3px var(--v2-sage-soft);
+  }
+}
+
+.lp-volume__native {
+  flex: 1;
+  height: 4px;
+  accent-color: var(--v2-accent);
+  cursor: pointer;
+}
+
+.lp-exit {
+  width: 100%;
+  height: 30px;
+  border: 1px solid var(--v2-line);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--v2-danger);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+
+  &:hover {
+    border-color: transparent;
+    background: var(--v2-danger-soft);
+  }
+}
+
+@keyframes v2-lp-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--v2-accent) 34%, transparent); }
+  50% { box-shadow: 0 0 0 5px transparent; }
+}
+
+@media (max-width: 768px) {
+  .lp-pill.lp-pill--v2 {
+    right: 10px;
+    left: 10px;
+    bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+    max-width: none;
+  }
+}
 </style>

@@ -2,11 +2,17 @@
 import { computed, ref, watch, onUnmounted, onMounted } from 'vue'
 import { useVoiceCallStore } from '@/store/voiceCall'
 import type { CaptureProcessingKey, CaptureProcessingMode, SidetoneTone } from '@/store/voiceCall'
+import type { ScreenFrameRate, ScreenQuality } from '@/composables/useCallScreenShare'
+
+defineProps<{ ui?: 'v1' | 'v2' }>()
 
 const call = useVoiceCallStore()
 
 onMounted(() => {
   call.bindEvents()
+  document.addEventListener('visibilitychange', recoverSharedScreen)
+  document.addEventListener('fullscreenchange', syncFullscreenState)
+  window.addEventListener('pageshow', recoverSharedScreen)
 })
 
 /** 全屏 ↔ 悬浮条 */
@@ -55,6 +61,9 @@ watch(
 
 onUnmounted(() => {
   if (ticker) clearInterval(ticker)
+  document.removeEventListener('visibilitychange', recoverSharedScreen)
+  document.removeEventListener('fullscreenchange', syncFullscreenState)
+  window.removeEventListener('pageshow', recoverSharedScreen)
 })
 
 const durationText = computed(() => {
@@ -69,6 +78,7 @@ const statusText = computed(() => {
     case 'calling': return '正在呼叫'
     case 'ringing': return '邀请你语音通话'
     case 'connecting': return '正在建立连接'
+    case 'recovering': return '正在恢复通话'
     case 'active': return durationText.value
     default: return ''
   }
@@ -90,8 +100,167 @@ const avatarUrl = computed(() => {
 })
 watch(() => call.peerAvatar, () => { avatarFailed.value = false })
 const isIncoming = computed(() => call.state === 'ringing')
-const inSessionControls = computed(() => call.state === 'active' || call.state === 'connecting')
+const inSessionControls = computed(() => call.state === 'active' || call.state === 'connecting' || call.state === 'recovering')
 const canMinimize = computed(() => call.isBusy && call.state !== 'ringing')
+const screenVideo = ref<HTMLVideoElement | null>(null)
+const screenStage = ref<HTMLElement | null>(null)
+const screenAudioElement = ref<HTMLAudioElement | null>(null)
+const screenWaiting = ref(true)
+const screenPlayBlocked = ref(false)
+const screenAudioBlocked = ref(false)
+const screenExpanded = ref(false)
+const screenLandscape = ref(false)
+const nativeFullscreen = ref(false)
+const screenDimensions = ref('')
+const showShareSettings = ref(false)
+const screenSharing = computed(() => call.screenSharePhase === 'sharing')
+const screenStarting = computed(() => call.screenSharePhase === 'choosing' || call.screenSharePhase === 'waiting')
+const screenSharingLabel = computed(() => {
+  if (screenSharing.value) return '共享设置'
+  if (screenStarting.value) return '取消共享'
+  return '屏幕共享'
+})
+
+function updateScreenDimensions() {
+  const video = screenVideo.value
+  if (!video || !video.videoWidth || !video.videoHeight) {
+    screenDimensions.value = ''
+    return
+  }
+  screenDimensions.value = `${video.videoWidth}×${video.videoHeight}`
+}
+
+async function playSharedScreen() {
+  const video = screenVideo.value
+  const stream = call.remoteScreenStream
+  if (!video || !stream || video.srcObject !== stream) return
+  try {
+    await video.play()
+    if (screenVideo.value === video && video.srcObject === stream) screenPlayBlocked.value = false
+  } catch (error) {
+    if (screenVideo.value === video && video.srcObject === stream && (error as DOMException)?.name !== 'AbortError') {
+      screenPlayBlocked.value = true
+    }
+  }
+}
+
+watch([screenVideo, () => call.remoteScreenStream], ([video, stream], _, onCleanup) => {
+  if (!video || !stream) return
+  screenWaiting.value = true
+  screenDimensions.value = ''
+  screenPlayBlocked.value = false
+  video.muted = true
+  video.srcObject = stream
+  const track = stream.getVideoTracks()[0]
+  const waitForFrames = () => { screenWaiting.value = true }
+  track?.addEventListener('mute', waitForFrames)
+  track?.addEventListener('unmute', recoverSharedScreen)
+  onCleanup(() => {
+    track?.removeEventListener('mute', waitForFrames)
+    track?.removeEventListener('unmute', recoverSharedScreen)
+    if (video.srcObject === stream) video.srcObject = null
+  })
+  void playSharedScreen()
+}, { flush: 'post' })
+
+async function playSharedAudio() {
+  const audio = screenAudioElement.value
+  const stream = call.remoteScreenAudioStream
+  if (!audio || !stream || audio.srcObject !== stream || call.remoteScreenAudioMuted) return
+  try {
+    await audio.play()
+    screenAudioBlocked.value = false
+  } catch (error) {
+    if ((error as DOMException)?.name !== 'AbortError') screenAudioBlocked.value = true
+  }
+}
+
+watch([screenAudioElement, () => call.remoteScreenAudioStream], ([audio, stream], _, onCleanup) => {
+  if (!audio) return
+  audio.muted = call.remoteScreenAudioMuted
+  audio.srcObject = stream
+  screenAudioBlocked.value = false
+  if (stream) void playSharedAudio()
+  onCleanup(() => {
+    if (audio.srcObject === stream) audio.srcObject = null
+  })
+}, { flush: 'post' })
+
+watch(() => call.remoteScreenAudioMuted, muted => {
+  if (screenAudioElement.value) screenAudioElement.value.muted = muted
+  if (!muted) void playSharedAudio()
+})
+
+watch(() => call.remoteScreenStream, stream => {
+  screenExpanded.value = false
+  screenLandscape.value = false
+  showShareSettings.value = false
+  if (stream) expand()
+})
+
+function recoverSharedScreen() {
+  if (document.visibilityState !== 'visible') return
+  void playSharedScreen()
+  void playSharedAudio()
+}
+
+function syncFullscreenState() {
+  nativeFullscreen.value = !!document.fullscreenElement
+  if (!nativeFullscreen.value) screenLandscape.value = false
+}
+
+async function toggleScreenFullscreen() {
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen()
+      screenExpanded.value = false
+      return
+    }
+    const video = screenVideo.value as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null
+    if (video?.webkitEnterFullscreen) {
+      video.webkitEnterFullscreen()
+      return
+    }
+    const stage = screenStage.value
+    if (stage?.requestFullscreen) {
+      await stage.requestFullscreen()
+      screenExpanded.value = false
+      nativeFullscreen.value = true
+      return
+    }
+    screenExpanded.value = !screenExpanded.value
+  } catch {
+    screenExpanded.value = !screenExpanded.value
+  }
+}
+
+async function toggleLandscape() {
+  screenLandscape.value = !screenLandscape.value
+  if (screenLandscape.value && !document.fullscreenElement && !screenExpanded.value) {
+    screenExpanded.value = true
+  }
+  const orientation = window.screen.orientation as (ScreenOrientation & {
+    lock?: (orientation: 'landscape') => Promise<void>
+    unlock?: () => void
+  }) | undefined
+  try {
+    if (screenLandscape.value && orientation?.lock) await orientation.lock('landscape')
+    else if (!screenLandscape.value && orientation?.unlock) orientation.unlock()
+  } catch { /* 不支持锁定方向的浏览器使用内置旋转布局。 */ }
+}
+
+async function startScreenShare() {
+  showShareSettings.value = false
+  await call.startScreenShare()
+}
+
+async function changeScreenQuality(event: Event) {
+  await call.setScreenShareQuality((event.target as HTMLSelectElement).value as ScreenQuality)
+}
+
+async function changeScreenFrameRate(event: Event) {
+  await call.setScreenShareFrameRate(Number((event.target as HTMLSelectElement).value) as ScreenFrameRate)
+}
 
 function minimize() {
   if (!canMinimize.value) return
@@ -107,13 +276,23 @@ function expand() {
 <template>
   <Teleport to="body">
     <Transition name="vc-fade">
-      <div v-if="!call.isBusy && call.errorMessage" class="vc-toast">
-        {{ call.errorMessage }}
+      <div
+        v-if="!call.isBusy && call.errorMessage"
+        class="vc-toast"
+        :class="{ 'v2-root': ui === 'v2' }"
+        role="alert"
+      >
+        <span class="vc-toast__text">{{ call.errorMessage }}</span>
+        <button type="button" class="vc-toast__close" aria-label="关闭提示" @click="call.clearError()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
       </div>
     </Transition>
 
     <!-- 缩小后的悬浮条 -->
-      <div v-if="call.isBusy && minimized" key="mini" class="vc-mini">
+      <div v-if="call.isBusy && minimized" key="mini" class="vc-mini" :class="{ 'v2-root': ui === 'v2' }">
         <button class="vc-mini__main" @click="expand">
           <span class="vc-mini__avatar">
             <img v-if="avatarUrl" :src="avatarUrl" alt="对方头像" @error="avatarFailed = true" />
@@ -121,7 +300,7 @@ function expand() {
           </span>
           <span class="vc-mini__info">
             <strong>{{ call.peerNickname || '语音通话' }}</strong>
-            <span>{{ statusText }}</span>
+            <span>{{ screenSharing ? '屏幕共享中' : statusText }}</span>
           </span>
           <svg class="vc-mini__expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M8 3H5a2 2 0 00-2 2v3M16 3h3a2 2 0 012 2v3M8 21H5a2 2 0 01-2-2v-3M16 21h3a2 2 0 002-2v-3" stroke-linecap="round" />
@@ -135,7 +314,7 @@ function expand() {
       </div>
 
       <!-- 全屏通话 -->
-      <div v-else-if="call.isBusy" key="full" class="vc-full">
+      <div v-else-if="call.isBusy" key="full" class="vc-full" :class="{ 'v2-root': ui === 'v2' }">
         <header class="vc-full__top">
           <button v-if="canMinimize" class="vc-top-btn" aria-label="缩小通话" @click="minimize">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -143,12 +322,51 @@ function expand() {
             </svg>
           </button>
           <span v-else class="vc-top-btn vc-top-btn--placeholder" />
-          <span class="vc-full__label">语音通话</span>
+          <span class="vc-full__label">{{ call.remoteScreenStream || screenSharing ? '屏幕共享' : '语音通话' }}</span>
           <span class="vc-top-btn vc-top-btn--placeholder" />
         </header>
 
-        <main class="vc-full__body">
-          <div class="vc-avatar-wrap">
+        <main class="vc-full__body" :class="{ 'vc-full__body--screen': call.remoteScreenStream }">
+          <section v-if="call.remoteScreenStream" ref="screenStage" class="vc-screen"
+            :class="{
+              'vc-screen--expanded': screenExpanded || nativeFullscreen,
+              'vc-screen--landscape': screenLandscape,
+            }"
+            aria-label="对方共享的屏幕" @keydown.esc="screenExpanded = false">
+            <video ref="screenVideo" autoplay playsinline muted aria-label="共享画面"
+              @playing="screenWaiting = false" @waiting="screenWaiting = true"
+              @loadedmetadata="updateScreenDimensions" @resize="updateScreenDimensions" />
+            <audio ref="screenAudioElement" class="vc-screen__audio" aria-label="共享声音"></audio>
+            <button v-if="screenPlayBlocked" class="vc-screen__action vc-play-hint" @click="playSharedScreen">
+              点按播放共享画面
+            </button>
+            <span v-else-if="screenWaiting" class="vc-screen__hint" role="status">等待共享画面…</span>
+            <div class="vc-screen__status" aria-live="polite">
+              <span>{{ call.peerNickname || '对方' }}共享中</span>
+              <span v-if="screenDimensions">{{ screenDimensions }}</span>
+              <span v-if="call.remoteScreenHasAudio">{{ call.remoteScreenAudioMuted ? '声音已关闭' : '包含声音' }}</span>
+            </div>
+            <div class="vc-screen__actions">
+              <button v-if="call.remoteScreenHasAudio" type="button" class="vc-screen__action"
+                :aria-pressed="call.remoteScreenAudioMuted" @click="call.toggleRemoteScreenAudio()">
+                {{ call.remoteScreenAudioMuted ? '打开共享声音' : '关闭共享声音' }}
+              </button>
+              <button v-if="screenAudioBlocked && !call.remoteScreenAudioMuted" type="button"
+                class="vc-screen__action vc-screen__audio-prompt" @click="playSharedAudio">
+                点按播放共享声音
+              </button>
+              <button type="button" class="vc-screen__action"
+                :aria-pressed="screenLandscape" @click="toggleLandscape">
+                {{ screenLandscape ? '退出横屏' : '横屏查看' }}
+              </button>
+              <button type="button" class="vc-screen__action"
+                :aria-pressed="screenExpanded || nativeFullscreen" @click="toggleScreenFullscreen">
+                {{ screenExpanded || nativeFullscreen ? '退出全屏' : '全屏查看' }}
+              </button>
+            </div>
+          </section>
+
+          <div v-else class="vc-avatar-wrap">
             <span v-if="call.state === 'active'" class="vc-avatar-pulse" />
             <div class="vc-avatar" :class="{ 'vc-avatar--live': call.state === 'active' }">
               <img v-if="avatarUrl" :src="avatarUrl" alt="对方头像" @error="avatarFailed = true" />
@@ -160,12 +378,21 @@ function expand() {
           <div class="vc-status" :class="{ 'vc-status--live': call.state === 'active' }">
             {{ statusText }}
           </div>
+          <p v-if="screenSharing" class="vc-share-status" role="status">正在共享你的屏幕</p>
+          <p v-if="call.screenShareError" class="vc-share-status" role="status">{{ call.screenShareError }}</p>
 
           <div v-if="call.state === 'active' && call.outputLabel" class="vc-devices">
             {{ call.inputLabel || '默认麦克风' }} · {{ call.outputLabel }}
           </div>
 
-          <div v-if="call.errorMessage" class="vc-error">{{ call.errorMessage }}</div>
+          <div v-if="call.errorMessage" class="vc-error" role="alert">
+            <span>{{ call.errorMessage }}</span>
+            <button type="button" class="vc-error__close" aria-label="关闭提示" @click="call.clearError()">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
 
           <div v-if="call.state === 'active'" class="vc-voice" aria-label="通话音量">
             <div class="vc-voice__unit">
@@ -227,7 +454,7 @@ function expand() {
 
         </main>
 
-        <footer class="vc-full__controls">
+        <footer class="vc-full__controls" :class="{ 'vc-full__controls--share': call.isActive && call.screenShareSupported && !call.remoteScreenStream }">
           <template v-if="isIncoming">
             <button class="vc-ctrl vc-ctrl--danger" @click="call.declineCall()">
               <span class="vc-ctrl__icon">
@@ -303,6 +530,19 @@ function expand() {
               <span>{{ call.sidetone ? '耳返开' : '耳返' }}</span>
             </button>
 
+            <button v-if="call.isActive && call.screenShareSupported && !call.remoteScreenStream"
+              class="vc-ctrl" :class="{ 'is-active': screenSharing }"
+              :disabled="!call.screenShareReady" :title="!call.screenShareReady ? '当前通话尚不能发起共享' : undefined"
+              @click="screenStarting ? call.stopScreenShare() : showShareSettings = true">
+              <span class="vc-ctrl__icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="3" y="4" width="18" height="13" rx="2" />
+                  <path d="M8 21h8m-4-4v4m-3-10 3-3 3 3m-3-3v6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+              <span>{{ screenSharingLabel }}</span>
+            </button>
+
             <button class="vc-ctrl vc-ctrl--danger" @click="call.endCall()">
               <span class="vc-ctrl__icon">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -313,6 +553,73 @@ function expand() {
             </button>
           </template>
         </footer>
+
+        <Transition name="vc-sheet">
+          <div
+            v-if="call.state === 'active' && showShareSettings"
+            class="vc-sheet-backdrop"
+            @click.self="showShareSettings = false"
+          >
+            <section class="vc-sheet" role="dialog" aria-modal="true" aria-label="屏幕共享设置">
+              <header class="vc-sheet__head">
+                <h2>屏幕共享</h2>
+                <button type="button" class="vc-sheet__close" @click="showShareSettings = false">关闭</button>
+              </header>
+              <div class="vc-sheet__body vc-settings">
+                <p class="vc-settings__hint">
+                  选择要共享的标签页或屏幕。共享视频时优先选择对应标签页，并在浏览器提示中开启“共享标签页声音”。
+                </p>
+                <label class="vc-settings__row">
+                  <span class="vc-settings__label">
+                    <span>共享设备声音</span>
+                    <small>来源是否提供声音由浏览器和系统决定</small>
+                  </span>
+                  <input type="checkbox" :checked="call.screenShareIncludeAudio"
+                    @change="call.setScreenShareIncludeAudio(($event.target as HTMLInputElement).checked)" />
+                </label>
+                <label class="vc-settings__row">
+                  <span class="vc-settings__label">
+                    <span>画质</span>
+                    <small>{{ call.screenShareActualSettings || '共享后显示实际输出' }}</small>
+                  </span>
+                  <select :value="call.screenShareQuality" aria-label="共享画质" @change="changeScreenQuality">
+                    <option value="720p">高清 · 720p</option>
+                    <option value="1080p">全高清 · 1080p</option>
+                    <option value="source">原始分辨率</option>
+                  </select>
+                </label>
+                <label class="vc-settings__row">
+                  <span class="vc-settings__label">
+                    <span>帧率</span>
+                    <small>视频越高越流畅，弱网会自动降级</small>
+                  </span>
+                  <select :value="call.screenShareFrameRate" aria-label="共享帧率" @change="changeScreenFrameRate">
+                    <option :value="15">15 FPS · 省流量</option>
+                    <option :value="30">30 FPS · 推荐</option>
+                    <option :value="60">60 FPS · 高流畅</option>
+                  </select>
+                </label>
+                <p v-if="screenSharing" class="vc-settings__hint" role="status">
+                  正在共享你的屏幕{{ call.screenShareLocalHasAudio ? '和声音' : '；当前来源没有声音' }}
+                </p>
+                <p v-if="call.screenShareError" class="vc-settings__error" role="status">{{ call.screenShareError }}</p>
+                <div class="vc-share-actions">
+                  <button type="button" class="vc-share-action" @click="showShareSettings = false">
+                    {{ screenSharing ? '返回通话' : '取消' }}
+                  </button>
+                  <button v-if="screenSharing" type="button" class="vc-share-action vc-share-action--danger"
+                    @click="call.stopScreenShare(); showShareSettings = false">
+                    停止共享
+                  </button>
+                  <button v-else type="button" class="vc-share-action vc-share-action--primary"
+                    :disabled="!call.screenShareReady" @click="startScreenShare">
+                    开始共享
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </Transition>
 
         <Transition name="vc-sheet">
           <div
@@ -416,6 +723,100 @@ function expand() {
   }
 }
 
+.vc-full.v2-root,
+.vc-mini.v2-root,
+.vc-toast.v2-root {
+  --vc-bg: var(--v2-bg-canvas);
+  --vc-card: var(--v2-bg-elevated);
+  --vc-border: var(--v2-line-strong);
+  --vc-border-light: var(--v2-line);
+  --vc-text: var(--v2-ink-1);
+  --vc-text-2: var(--v2-ink-2);
+  --vc-text-3: var(--v2-ink-3);
+}
+
+.vc-toast.v2-root {
+  border-color: var(--v2-line-strong);
+  border-radius: 14px;
+  background: var(--v2-bg-elevated);
+  box-shadow: var(--v2-shadow-popover);
+  color: var(--v2-ink-1);
+}
+
+.vc-mini.v2-root {
+  border-color: var(--v2-line-strong);
+  background: var(--v2-bg-elevated);
+  box-shadow: var(--v2-shadow-popover);
+
+  .vc-mini__avatar {
+    background: var(--v2-accent);
+    color: var(--v2-ink-on-accent);
+  }
+
+  .vc-mini__end {
+    background: var(--v2-danger-soft);
+    color: var(--v2-danger);
+  }
+}
+
+.vc-full.v2-root {
+  background: var(--v2-bg-canvas);
+
+  .vc-avatar--live {
+    border-color: var(--v2-accent);
+    background: var(--v2-accent);
+    color: var(--v2-ink-on-accent);
+  }
+
+  .vc-avatar-pulse {
+    border-color: var(--v2-accent-soft);
+  }
+
+  .vc-gain__slider,
+  .vc-settings input {
+    accent-color: var(--v2-accent);
+  }
+
+  .vc-ctrl.is-active .vc-ctrl__icon {
+    border-color: var(--v2-accent);
+    background: var(--v2-accent);
+    color: var(--v2-ink-on-accent);
+  }
+
+  .vc-settings-toggle,
+  .vc-sheet__close {
+    color: var(--v2-accent-ink);
+
+    &:focus-visible {
+      outline-color: var(--v2-accent);
+    }
+  }
+
+  .vc-sheet {
+    border-color: var(--v2-line-strong);
+    background: var(--v2-bg-elevated);
+    color: var(--v2-ink-1);
+  }
+
+  .vc-sheet__head {
+    border-color: var(--v2-line);
+
+    h2 { color: var(--v2-ink-1); }
+  }
+
+  .vc-settings select {
+    border-color: var(--v2-line-strong);
+    background: var(--v2-bg-canvas);
+    color: var(--v2-ink-1);
+  }
+
+  .vc-share-action--primary {
+    border-color: var(--v2-accent);
+    background: var(--v2-accent);
+    color: var(--v2-ink-on-accent);
+  }
+}
+
 .vc-toast {
   position: fixed;
   left: 50%;
@@ -423,7 +824,7 @@ function expand() {
   transform: translateX(-50%);
   z-index: $z-index-tooltip;
   max-width: calc(100vw - 48px);
-  padding: 10px 16px;
+  padding: 8px 9px 8px 16px;
   border: 1px solid var(--vc-border, #{$border-base});
   border-radius: $border-radius-base;
   background: var(--vc-card, #{$bg-color-elevated});
@@ -431,7 +832,45 @@ function expand() {
   color: var(--vc-text, #{$text-primary});
   font-size: $font-size-sm;
   line-height: 1.5;
-  text-align: center;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+}
+
+.vc-toast__text {
+  min-width: 0;
+}
+
+.vc-toast__close,
+.vc-error__close {
+  width: 28px;
+  height: 28px;
+  padding: 6px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--vc-text-3, #{$text-tertiary});
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color $transition-fast, color $transition-fast;
+
+  svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  &:hover {
+    background: var(--vc-border-light, #{$border-light});
+    color: var(--vc-text, #{$text-primary});
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--vc-text-2, #{$text-secondary});
+    outline-offset: 1px;
+  }
 }
 
 /* ==================== 全屏通话 ==================== */
@@ -504,6 +943,131 @@ function expand() {
   justify-content: center;
   gap: $spacing-sm;
   text-align: center;
+}
+
+.vc-full__body--screen {
+  max-width: 1200px;
+  justify-content: flex-start;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-left: max(#{$spacing-md}, env(safe-area-inset-left, 0px));
+  padding-right: max(#{$spacing-md}, env(safe-area-inset-right, 0px));
+}
+
+.vc-screen {
+  position: relative;
+  flex: 1 0 min(42vh, 240px);
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  border-radius: $border-radius-base;
+  background: $bg-color-dark;
+  color: $text-primary-dark;
+  isolation: isolate;
+
+  video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    transition: transform $transition-fast;
+  }
+
+  &--expanded {
+    position: fixed;
+    z-index: 2;
+    inset: 0;
+    border-radius: 0;
+  }
+
+  &--landscape video {
+    top: 50%;
+    left: 50%;
+    width: 100vh;
+    height: 100vw;
+    transform: translate(-50%, -50%) rotate(90deg);
+  }
+
+  @media (orientation: landscape) {
+    &--landscape video {
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      transform: none;
+    }
+  }
+
+  &:fullscreen {
+    width: 100vw;
+    height: 100vh;
+    border-radius: 0;
+  }
+}
+
+.vc-screen__hint {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: max-content;
+  max-width: calc(100% - #{$spacing-lg});
+}
+
+.vc-screen__hint,
+.vc-share-status {
+  font-size: $font-size-sm;
+}
+
+.vc-screen__status {
+  position: absolute;
+  top: max(#{$spacing-sm}, env(safe-area-inset-top, 0px));
+  left: max(#{$spacing-sm}, env(safe-area-inset-left, 0px));
+  display: flex;
+  gap: $spacing-sm;
+  padding: 6px $spacing-sm;
+  border-radius: $border-radius-round;
+  background: rgba(15, 23, 42, .72);
+  color: $text-primary-dark;
+  font-size: $font-size-xs;
+  font-variant-numeric: tabular-nums;
+}
+
+.vc-screen__actions {
+  position: absolute;
+  right: max(#{$spacing-sm}, env(safe-area-inset-right, 0px));
+  bottom: max(#{$spacing-sm}, env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: $spacing-xs;
+  max-width: calc(100% - #{$spacing-lg});
+}
+
+.vc-screen__action {
+  min-height: $control-height-touch;
+  padding: 0 $spacing-sm;
+  border: 1px solid var(--vc-border);
+  border-radius: $border-radius-base;
+  background: rgba(15, 23, 42, .82);
+  color: $text-primary-dark;
+  font-size: $font-size-xs;
+  cursor: pointer;
+}
+
+.vc-screen__audio-prompt {
+  border-color: rgba($primary-light, .72);
+  color: $primary-light;
+}
+
+.vc-screen__audio {
+  display: none;
+}
+
+.vc-share-status {
+  margin: 0;
+  color: var(--vc-text-2);
 }
 
 .vc-settings-toggle {
@@ -614,6 +1178,37 @@ function expand() {
   input[type='checkbox'] { width: $spacing-lg; height: $spacing-lg; flex-shrink: 0; }
   input[type='range'] { flex: 1; min-width: 0; }
   output { min-width: $spacing-xl + $spacing-xs; text-align: right; font-variant-numeric: tabular-nums; }
+}
+
+.vc-share-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: $spacing-sm;
+  margin-top: $spacing-md;
+}
+
+.vc-share-action {
+  min-height: $control-height-touch;
+  padding: 0 $spacing-md;
+  border: 1px solid var(--vc-border);
+  border-radius: $border-radius-base;
+  background: transparent;
+  color: var(--vc-text);
+  font: inherit;
+  cursor: pointer;
+
+  &:disabled { opacity: .5; cursor: default; }
+
+  &--primary {
+    border-color: $primary-color;
+    background: $primary-color;
+    color: #fff;
+  }
+
+  &--danger {
+    border-color: $danger-color;
+    color: $danger-color;
+  }
 }
 .dark-mode .vc-sheet {
   background: $bg-color-elevated-dark;
@@ -750,11 +1345,23 @@ function expand() {
 .vc-error {
   max-width: 100%;
   padding: $spacing-sm $spacing-md;
+  padding-right: 7px;
   border-radius: $border-radius-base;
   background: rgba($danger-color, 0.08);
   color: $danger-color;
   font-size: $font-size-xs;
   line-height: 1.5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+}
+
+.vc-error__close {
+  width: 26px;
+  height: 26px;
+  color: inherit;
 }
 
 .vc-voice {
@@ -928,6 +1535,11 @@ function expand() {
     border-color: $success-color;
     color: #fff;
   }
+
+  &:disabled {
+    opacity: .5;
+    cursor: default;
+  }
 }
 
 /* ==================== 缩小后的悬浮条 ==================== */
@@ -1046,6 +1658,12 @@ function expand() {
   .vc-ctrl__icon {
     width: 50px;
     height: 50px;
+  }
+
+  .vc-full__controls--share {
+    gap: clamp(#{$spacing-xs}, 2vw, #{$spacing-md});
+    padding-left: $spacing-sm;
+    padding-right: $spacing-sm;
   }
 
   .vc-full__body {

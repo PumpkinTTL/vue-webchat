@@ -20,6 +20,8 @@ export interface LoginResult {
   msg: string
   data: LoginResponse
   token: string
+  token_expires_at?: number
+  server_time?: number
 }
 
 /**

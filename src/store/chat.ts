@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { CallRecordInfo, MessageResponse, MessageReadResponse } from '@/types/websocket'
+import { parseMessageTime } from '@/utils/messageTimeline'
 
 // 消息状态
 export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed'
@@ -8,6 +9,8 @@ export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed'
 // 消息类型
 export interface ChatMessageItem {
   id: number | string
+  realId?: number
+  roomId?: number
   type: 'text' | 'image' | 'voice' | 'video' | 'file' | 'audio' | 'system'
   text: string
   content?: string
@@ -21,6 +24,9 @@ export interface ChatMessageItem {
   username?: string
   status?: MessageStatus
   readCount?: number
+  isRead?: boolean
+  readUserIds?: number[]
+  serverTime?: string   // 服务端 create_time 原值，游标翻页用
   // 图片
   imageUrl?: string
   // 视频消息
@@ -48,6 +54,7 @@ export interface ChatMessageItem {
   // 编辑信息
   edited?: boolean
   editedAt?: string
+  editSeq?: number   // 本地收到/执行编辑的序号，用于判定快照与编辑的先后
   // 动画标记
   isNew?: boolean
   // 动画唯一标识（用于 v-for key，避免 id 变化导致重新渲染）
@@ -76,6 +83,8 @@ export const useChatStore = defineStore('chat', () => {
   
   // 已读状态管理
   const readMessageIds = ref<Set<number>>(new Set())
+  // 本会话内被焚毁/删除的消息 ID：刷新快照若早于删除动作，不能把它们再加回来
+  const removedMessageIds = ref<Set<number>>(new Set())
 
   // ==================== 计算属性 ====================
   
@@ -116,6 +125,13 @@ export const useChatStore = defineStore('chat', () => {
    */
   function setMessages(newMessages: ChatMessageItem[]) {
     messages.value = newMessages
+    const nextReadIds = new Set(readMessageIds.value)
+    newMessages.forEach(message => {
+      if (!message.isOwn && message.isRead && Number.isFinite(Number(message.id))) {
+        nextReadIds.add(Number(message.id))
+      }
+    })
+    readMessageIds.value = nextReadIds
   }
 
   /**
@@ -123,6 +139,9 @@ export const useChatStore = defineStore('chat', () => {
    */
   function addMessage(message: ChatMessageItem) {
     messages.value.push(message)
+    if (!message.isOwn && message.isRead) {
+      readMessageIds.value.add(Number(message.id))
+    }
   }
 
   /**
@@ -144,6 +163,7 @@ export const useChatStore = defineStore('chat', () => {
   function convertWsMessage(data: MessageResponse, currentUserId: number): ChatMessageItem {
     const isOwn = data.from_user_id === currentUserId
     const serverUrl = import.meta.env.VITE_SERVER_URL || ''
+    const serverTime = data.create_time ? parseMessageTime(data.create_time) : null
     
     
     // 为WebSocket消息生成唯一的animationKey，确保动画正常播放
@@ -151,9 +171,11 @@ export const useChatStore = defineStore('chat', () => {
     
     const message: ChatMessageItem = {
       id: data.message_id,
+      roomId: data.room_id,
       type: data.message_type,
       text: data.content,
-      time: new Date(),
+      time: serverTime ?? new Date(),
+      serverTime: data.create_time,
       isOwn,
       sender: {
         id: data.from_user_id,
@@ -238,7 +260,7 @@ export const useChatStore = defineStore('chat', () => {
         user_id: data.reply_to.user_id,
         nickname: data.reply_to.nickname || '用户',
         message_type: data.reply_to.message_type,
-        deleted: data.reply_to.deleted || false
+        deleted: Boolean(data.reply_to.deleted) || isMessageRemoved(data.reply_to.message_id)
       }
     }
 
@@ -257,17 +279,13 @@ export const useChatStore = defineStore('chat', () => {
    * 处理收到的 WebSocket 消息
    */
   function handleWsMessage(data: MessageResponse, currentUserId: number) {
-    
-    const isOwn = data.from_user_id === currentUserId
-    
-    // 如果是自己发送的消息，且本地已存在对应消息（临时消息换真实id后 m.id 即真实id，或带 realId），则跳过，避免重复插入
-    if (isOwn) {
-      const exists = messages.value.some(m =>
-        m.id == data.message_id || (m as any).realId == data.message_id
-      )
-      if (exists) {
-        return
-      }
+    if (isMessageRemoved(data.message_id)) return
+    // WebSocket 可能重复投递同一条消息，按真实消息 ID 去重。
+    const exists = messages.value.some(m =>
+      m.id == data.message_id || (m as any).realId == data.message_id
+    )
+    if (exists) {
+      return
     }
     
     const message = convertWsMessage(data, currentUserId)
@@ -304,19 +322,25 @@ export const useChatStore = defineStore('chat', () => {
       if (!message || !message.isOwn) return
       
       // 初始化已读用户ID Set（用于去重）
-      if (!(message as any)._readUserIds) {
-        (message as any)._readUserIds = new Set<string>()
+      const readUserIds = new Set((message.readUserIds || []).map(String))
+      const authoritativeCount = Number(data.read_counts?.[String(messageId)])
+      if (Number.isFinite(authoritativeCount)) {
+        message.readCount = Math.max(Number(message.readCount) || 0, authoritativeCount)
+        message.status = authoritativeCount > 0 ? 'read' : 'sent'
       }
       
       // 检查是否已经记录过这个用户的已读
-      if ((message as any)._readUserIds.has(readerIdStr)) {
+      if (readUserIds.has(readerIdStr)) {
         return // 已存在，跳过
       }
       
       // 新的已读用户
-      (message as any)._readUserIds.add(readerIdStr)
-      message.status = 'read'
-      message.readCount = (message.readCount || 0) + 1
+      readUserIds.add(readerIdStr)
+      message.readUserIds = Array.from(readUserIds).map(Number)
+      if (!Number.isFinite(authoritativeCount)) {
+        message.readCount = (message.readCount || 0) + 1
+        message.status = 'read'
+      }
       
     })
   }
@@ -329,18 +353,49 @@ export const useChatStore = defineStore('chat', () => {
     if (index !== -1) {
       messages.value.splice(index, 1)
     }
+    const numericId = Number(messageId)
+    if (!Number.isFinite(numericId)) return
+    for (const message of messages.value) {
+      if (message.replyTo && Number(message.replyTo.message_id) === numericId) {
+        message.replyTo.deleted = true
+      }
+    }
+    // 消息尚未加载时也要记下 ID，延迟返回的历史页不能再把它插回来
+    removedMessageIds.value.add(numericId)
+    if (removedMessageIds.value.size > 2000) {
+      const oldest = removedMessageIds.value.values().next().value
+      if (oldest !== undefined) removedMessageIds.value.delete(oldest)
+    }
+  }
+
+  function isMessageRemoved(messageId: number | string) {
+    const numericId = Number(messageId)
+    return Number.isFinite(numericId) && removedMessageIds.value.has(numericId)
+  }
+
+  function allowRestoredMessages(messageIds: (number | string)[]) {
+    for (const id of messageIds) removedMessageIds.value.delete(Number(id))
+  }
+
+  function allowAllRestoredMessages() {
+    removedMessageIds.value.clear()
   }
 
   /**
    * 编辑消息
    */
+  let editSequence = 0
   function editMessage(messageId: number | string, content: string, editedAt: string) {
     const message = messages.value.find(m => m.id == messageId)
     if (message) {
       message.text = content
       message.edited = true
       message.editedAt = editedAt
+      message.editSeq = ++editSequence
     }
+  }
+  function currentEditSequence() {
+    return editSequence
   }
 
   /**
@@ -348,13 +403,41 @@ export const useChatStore = defineStore('chat', () => {
    */
   function clearMessages() {
     messages.value = []
+    clearReadStatus()
+    removedMessageIds.value.clear()
   }
 
   /**
    * 在列表前面插入历史消息
    */
   function prependMessages(historyMessages: ChatMessageItem[]) {
-    messages.value = [...historyMessages, ...messages.value]
+    const existingIds = new Set(messages.value.map(message => String(message.id)))
+    const freshMessages = historyMessages.filter(message =>
+      !existingIds.has(String(message.id)) && !isMessageRemoved(message.id)
+    )
+    if (freshMessages.length === 0) return
+    messages.value = [...freshMessages, ...messages.value]
+    freshMessages.forEach(message => {
+      if (!message.isOwn && message.isRead) {
+        readMessageIds.value.add(Number(message.id))
+      }
+    })
+  }
+
+  /**
+   * 补拉的消息可能比本地已有的旧，按时间（同时间按 ID）整理整个列表
+   */
+  function sortMessages() {
+    const toTimeMs = (message: ChatMessageItem) => parseMessageTime(message.time)?.getTime() ?? 0
+    messages.value = [...messages.value].sort((left, right) => {
+      const leftMs = toTimeMs(left)
+      const rightMs = toTimeMs(right)
+      if (leftMs !== rightMs) return leftMs - rightMs
+      const leftId = Number(left.id)
+      const rightId = Number(right.id)
+      if (Number.isFinite(leftId) && Number.isFinite(rightId)) return leftId - rightId
+      return 0
+    })
   }
 
   /**
@@ -374,6 +457,7 @@ export const useChatStore = defineStore('chat', () => {
     readMessageIds.value.add(messageId)
     const message = messages.value.find(m => m.id === messageId)
     if (message) {
+      message.isRead = true
       message.status = 'read'
     }
   }
@@ -386,6 +470,7 @@ export const useChatStore = defineStore('chat', () => {
       readMessageIds.value.add(id)
       const message = messages.value.find(m => m.id === id)
       if (message) {
+        message.isRead = true
         message.status = 'read'
       }
     })
@@ -445,9 +530,14 @@ export const useChatStore = defineStore('chat', () => {
     updateMessageStatus,
     handleMessageRead,
     removeMessage,
+    isMessageRemoved,
+    allowRestoredMessages,
+    allowAllRestoredMessages,
     editMessage,
+    currentEditSequence,
     clearMessages,
     prependMessages,
+    sortMessages,
     clearNewFlag,
     markMessageAsRead,
     markMessagesAsRead,

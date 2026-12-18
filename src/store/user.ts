@@ -1,13 +1,9 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { getUserInfo, saveUserInfo, clearUserInfo } from '@/utils/storage'
+import type { UserInfo } from '@/utils/storage'
 
-export interface UserInfo {
-  id: number
-  nick_name: string
-  avatar: string
-  token: string
-}
+export type { UserInfo } from '@/utils/storage'
 
 export const useUserStore = defineStore('user', () => {
   // 状态
@@ -63,7 +59,9 @@ export const useUserStore = defineStore('user', () => {
   // 更新用户信息（部分更新）
   const updateUserInfo = (updates: Partial<UserInfo>) => {
     if (userInfo.value) {
-      userInfo.value = { ...userInfo.value, ...updates }
+      const saved = getUserInfo()
+      const tokenDeadline = saved?.token === userInfo.value.token ? saved.tokenDeadline : userInfo.value.tokenDeadline
+      userInfo.value = { ...userInfo.value, tokenDeadline, ...updates }
       saveUserInfo(userInfo.value)
     }
   }

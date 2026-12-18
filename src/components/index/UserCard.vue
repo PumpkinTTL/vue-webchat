@@ -96,7 +96,7 @@
         />
       </svg>
       <span>版本日志</span>
-      <span class="version-badge">v2.1.4</span>
+      <span v-if="currentVersion" class="version-badge">v{{ currentVersion }}</span>
     </button>
   </div>
 
@@ -118,8 +118,12 @@ import { useUserStore } from "@/store/user";
 import { useWebSocketStore } from "@/store/websocket";
 import { useChatStore } from "@/store/chat";
 import { useListenStore } from "@/store/listen";
+import { useVoiceCallStore } from "@/store/voiceCall";
 import VersionLog from "@/components/common/VersionLog.vue";
 import ProfileEditModal from "@/components/common/ProfileEditModal.vue";
+import versionLogsData from "@/data/version-logs.json";
+
+const currentVersion = versionLogsData.versions.find((entry) => entry.isCurrent)?.version;
 
 // 服务器地址
 const serverUrl = import.meta.env.VITE_SERVER_URL || "";
@@ -138,6 +142,7 @@ const showProfileEdit = ref(false);
 const wsStore = useWebSocketStore();
 const chatStore = useChatStore();
 const listenStore = useListenStore();
+const voiceCallStore = useVoiceCallStore();
 const openProfileEdit = () => {
   showProfileEdit.value = true;
 };
@@ -207,6 +212,7 @@ const handleLogout = () => {
     cancelText: "取消",
     okButtonProps: { danger: true },
     onOk: () => {
+      if (voiceCallStore.isBusy) voiceCallStore.endCall();
       // 先结束可能存在的一起听会话，再清理本地状态（跨账号不残留）
       try { listenStore.end() } catch { /* ignore */ }
       listenStore.reset();
