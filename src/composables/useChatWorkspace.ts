@@ -1,7 +1,7 @@
 import { ref, reactive, computed, nextTick, watch, onMounted, onUnmounted } from 'vue'
 import { message as antMessage, Modal as AntModal } from 'ant-design-vue'
 import { v2Confirm, v2Toast } from '@/v2/composables/useV2Feedback'
-import { getUserRooms, createRoom, joinRoom, leaveRoom, getRoomUserCount, toggleRoomLock as toggleRoomLockApi, clearRoomMessages, restoreRoomMessages, getDeletedMessagesCount } from '@/apis/room'
+import { getUserRooms, createRoom, joinRoom, leaveRoom, getRoomUserCount, toggleRoomLock as toggleRoomLockApi, toggleRoomPrivate as toggleRoomPrivateApi, clearRoomMessages, restoreRoomMessages, getDeletedMessagesCount } from '@/apis/room'
 import { getMessageList, getMissingMessageIds, getUnreadCount, sendTextMessage, sendImageMessage, sendVideoMessage, sendAudioMessage, sendFileMessage, editMessage, type MessageCursor, type MessageListResponse } from '@/apis/message'
 import type { CreateRoomParams, JoinRoomParams } from '@/apis/room'
 import type {
@@ -323,6 +323,19 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
       return mergedRoom
     })
     roomList.value = nextRooms
+    // 若当前打开的房间在列表中，同步亲密/房主/锁定状态（便于另一位成员刷新后即时感知）
+    if (currentRoom.value?.id) {
+      const matchedCurrent = nextRooms.find((room: any) => Number(room.id) === Number(currentRoom.value.id))
+      if (matchedCurrent) {
+        const nextPrivate = Number(matchedCurrent.private) === 1
+        currentRoom.value.owner_id = matchedCurrent.owner_id ?? currentRoom.value.owner_id
+        currentRoom.value.private = nextPrivate ? 1 : 0
+        currentRoom.value.isPrivate = nextPrivate
+        if (typeof matchedCurrent.lock !== 'undefined') {
+          currentRoom.value.lock = matchedCurrent.lock
+        }
+      }
+    }
     // 已退出/被管理员移除的房间不保留未读重试与请求代次，避免长期运行后 Map 累积。
     const trackedIds = new Set(nextRooms.map((room: any) => Number(room.id)))
     for (const roomId of Array.from(pendingRoomUnreadCounts.keys())) {
@@ -1532,6 +1545,7 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
     name: '',
     description: '',
     password: '',
+    private: false,
     room_type: 'chat' as 'chat' | 'karaoke'
   })
   
@@ -1544,6 +1558,7 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
     createRoomForm.name = ''
     createRoomForm.description = ''
     createRoomForm.password = ''
+    createRoomForm.private = false
     createRoomForm.room_type = 'chat'
   }
   
@@ -1563,6 +1578,10 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
   
       if (createRoomForm.password.trim()) {
         params.password = createRoomForm.password.trim()
+      }
+
+      if (isV2) {
+        params.private = createRoomForm.private ? 1 : 0
       }
   
       const result = await createRoom(params)
@@ -1874,6 +1893,66 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
       }
     } catch (error: any) {
       message.error(error.message || `${actionText}失败`)
+    }
+  }
+
+  // 设置/取消亲密房间（仅房间创建者）
+  const handleTogglePrivate = async () => {
+    const room = currentRoom.value
+    if (!room?.id) return
+
+    const currentlyPrivate = !!(room.isPrivate || room.private === 1)
+    const nextPrivate: 0 | 1 = currentlyPrivate ? 0 : 1
+
+    if (nextPrivate === 1 && Number(room.totalUsers || 0) > 2) {
+      message.warning('当前房间成员超过 2 人，无法设为亲密房间')
+      return
+    }
+
+    try {
+      const result = await toggleRoomPrivateApi(room.id, nextPrivate)
+      if (result.code === 0) {
+        const applied = Number(result.data?.private ?? nextPrivate) === 1
+        room.private = applied ? 1 : 0
+        room.isPrivate = applied
+
+        const targetInList = roomList.value.find((item: any) => Number(item.id) === Number(room.id))
+        if (targetInList) {
+          targetInList.private = applied ? 1 : 0
+          targetInList.isPrivate = applied
+        }
+
+        chatStore.setCurrentRoom({
+          id: room.id,
+          name: room.name,
+          isLocked: room.lock === 1,
+          onlineUsers: room.onlineUsers || 0,
+          totalUsers: room.totalUsers || 0,
+          isPrivate: applied
+        })
+
+        if (applied) {
+          if (Number(room.totalUsers) === 2) {
+            await intimacyStore.loadIntimacyInfo(room.id)
+            if (isRoomVisible.value && Number(room.onlineUsers) === 2 && intimacyStore.currentIntimacy) {
+              intimacyStore.startInteraction()
+            }
+          } else {
+            intimacyStore.clearIntimacy()
+          }
+        } else {
+          intimacyStore.resetInteraction()
+          intimacyStore.clearIntimacy()
+          clearBondNotification()
+          showNotesPanel.value = false
+        }
+
+        message.success(result.msg || (applied ? '已设为亲密房间' : '已取消亲密房间'))
+      } else {
+        message.error(result.msg || '操作失败')
+      }
+    } catch (error: any) {
+      message.error(error?.response?.data?.msg || error?.message || '操作失败')
     }
   }
   
@@ -3438,6 +3517,7 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
     handleRefresh,
     handleLeaveRoomAction,
     handleToggleLock,
+    handleTogglePrivate,
     handleClearRoom,
     handleRestoreRoom,
     handleMessageManagerChanged,

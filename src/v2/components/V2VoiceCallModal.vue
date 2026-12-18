@@ -39,12 +39,12 @@
 
         <button type="button" class="v2vc-mini__main" @click="onMiniMainClick">
           <span class="v2vc-mini__av">
-            <V2Avatar :src="avatarUrl" :name="call.peerNickname || '通'" :size="34" :radius="11" tone="rose" />
-            <span class="v2vc-mini__dot" :class="{ 'is-live': isActive }" />
+            <V2Avatar :src="displayAvatarUrl" :name="displayNickname || '通'" :size="34" :radius="11" tone="rose" />
+            <span class="v2vc-mini__dot" :class="{ 'is-live': isActive && !isEnding }" />
           </span>
 
           <span class="v2vc-mini__info">
-            <strong>{{ call.peerNickname || '语音通话' }}</strong>
+            <strong>{{ displayNickname || '语音通话' }}</strong>
             <span class="v2vc-mini__sub tabular">
               <span v-if="isActive && !isEnding" class="v2vc-mini-bars" aria-hidden="true">
                 <i
@@ -236,10 +236,10 @@
                   </div>
                 </Transition>
 
-                <div class="v2vc-av-frame" :class="{ 'is-active': isActive }" :style="avatarFrameStyle">
+                <div class="v2vc-av-frame" :class="{ 'is-active': effectiveActive }" :style="avatarFrameStyle">
                   <V2Avatar
-                    :src="avatarUrl"
-                    :name="call.peerNickname || '?'"
+                    :src="displayAvatarUrl"
+                    :name="displayNickname || '?'"
                     :size="104"
                     :radius="32"
                     tone="rose"
@@ -247,13 +247,13 @@
                 </div>
               </div>
 
-              <h1 class="v2vc-name">{{ call.peerNickname || '未知用户' }}</h1>
+              <h1 class="v2vc-name">{{ displayNickname || '未知用户' }}</h1>
 
               <!-- 状态胶囊：呼叫/连接 -> 接通计时 -> 挂断结束 丝滑位移切换 -->
               <div class="v2vc-status-slot">
                 <Transition name="v2vc-status-swap" mode="out-in">
-                  <div v-if="isEnding" key="ending" class="v2vc-status-pill is-ending">
-                    <span>通话已结束</span>
+                  <div v-if="isEnding" key="ending" class="v2vc-status-pill is-ending tabular">
+                    <span>{{ displayEndText }}</span>
                   </div>
                   <div v-else-if="isActive" key="live" class="v2vc-status-pill is-live tabular">
                     <i class="v2vc-live-dot" />
@@ -286,8 +286,8 @@
               </span>
             </div>
 
-            <!-- 异常提示横幅 -->
-            <div v-if="call.errorMessage" class="v2vc-error" role="alert">
+            <!-- 异常提示横幅（挂断收尾过渡期间不闪出「通话结束」错误条） -->
+            <div v-if="call.errorMessage && !isEnding" class="v2vc-error" role="alert">
               <span>{{ call.errorMessage }}</span>
               <button type="button" class="v2vc-error__close" aria-label="关闭提示" @click="call.clearError()">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -367,12 +367,12 @@
             </div>
           </main>
 
-          <!-- 底部悬浮控制胶囊：来电 2 键 -> 呼叫 1 键 -> 接通多键 丝滑横向形变 -->
+          <!-- 底部控制区：打开/接通按序展开，挂断时反向错峰按序收拢（绝不堆叠闪烁） -->
           <footer class="v2vc-foot">
-            <div class="v2vc-dock" :class="{ 'is-incoming': isIncoming }">
+            <div class="v2vc-dock" :class="{ 'is-incoming': effectiveIncoming, 'is-ending': isEnding }">
               <TransitionGroup name="v2vc-ctrl-pop">
-                <template v-if="isIncoming">
-                  <button key="decline" type="button" class="v2vc-ctrl is-lg is-danger" @click="handleDeclineCall">
+                <template v-if="effectiveIncoming">
+                  <button key="decline" type="button" class="v2vc-ctrl is-lg is-danger" style="--ctrl-delay: 0ms; --ctrl-out-delay: 40ms" @click="handleDeclineCall">
                     <span class="v2vc-ctrl__ic">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" transform="rotate(135 12 12)" />
@@ -381,7 +381,7 @@
                     <span>拒接</span>
                   </button>
 
-                  <button key="accept" type="button" class="v2vc-ctrl is-lg is-accept" @click="call.acceptCall()">
+                  <button key="accept" type="button" class="v2vc-ctrl is-lg is-accept" style="--ctrl-delay: 40ms; --ctrl-out-delay: 0ms" @click="call.acceptCall()">
                     <span class="v2vc-ctrl__ic">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
@@ -393,12 +393,12 @@
 
                 <template v-else>
                   <button
-                    v-if="inSessionControls"
+                    v-if="effectiveInSessionControls"
                     key="mute"
                     type="button"
                     class="v2vc-ctrl"
                     :class="{ 'is-on': call.muted }"
-                    style="--ctrl-delay: 0ms"
+                    style="--ctrl-delay: 0ms; --ctrl-out-delay: 90ms"
                     @click="call.toggleMute()"
                   >
                     <span class="v2vc-ctrl__ic">
@@ -416,12 +416,12 @@
                   </button>
 
                   <button
-                    v-if="isActive"
+                    v-if="effectiveActive"
                     key="speaker"
                     type="button"
                     class="v2vc-ctrl"
                     :class="{ 'is-on': call.speakerMuted }"
-                    style="--ctrl-delay: 40ms"
+                    style="--ctrl-delay: 40ms; --ctrl-out-delay: 60ms"
                     @click="call.toggleSpeaker()"
                   >
                     <span class="v2vc-ctrl__ic">
@@ -438,12 +438,12 @@
                   </button>
 
                   <button
-                    v-if="isActive"
+                    v-if="effectiveActive"
                     key="sidetone"
                     type="button"
                     class="v2vc-ctrl"
                     :class="{ 'is-on': call.sidetone }"
-                    style="--ctrl-delay: 80ms"
+                    style="--ctrl-delay: 80ms; --ctrl-out-delay: 30ms"
                     title="耳返：听到自己的声音，建议佩戴耳机"
                     @click="call.toggleSidetone()"
                   >
@@ -457,13 +457,13 @@
                   </button>
 
                   <button
-                    v-if="call.isActive && call.screenShareSupported && !call.remoteScreenStream"
+                    v-if="effectiveShowShare"
                     key="share"
                     type="button"
                     class="v2vc-ctrl"
                     :class="{ 'is-on': screenSharing }"
-                    style="--ctrl-delay: 120ms"
-                    :disabled="!call.screenShareReady"
+                    style="--ctrl-delay: 120ms; --ctrl-out-delay: 0ms"
+                    :disabled="!call.screenShareReady || isEnding"
                     :title="!call.screenShareReady ? '当前通话尚不能发起共享' : undefined"
                     @click="screenStarting ? call.stopScreenShare() : (showShareSettings = true)"
                   >
@@ -476,7 +476,7 @@
                     <span>{{ screenSharingLabel }}</span>
                   </button>
 
-                  <button key="end" type="button" class="v2vc-ctrl is-danger" style="--ctrl-delay: 0ms" @click="handleEndCall">
+                  <button key="end" type="button" class="v2vc-ctrl is-danger" style="--ctrl-delay: 0ms; --ctrl-out-delay: 120ms" @click="handleEndCall">
                     <span class="v2vc-ctrl__ic">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" transform="rotate(135 12 12)" />
@@ -736,6 +736,43 @@ const showShareSettings = ref(false)
 const isEnding = ref(false)
 const stageTransitionMode = ref<'normal' | 'minimize'>('normal')
 let endTimer: ReturnType<typeof setTimeout> | null = null
+
+// 挂断快照：在关闭序列动效期间冻结对方头像/昵称/时长/按钮态，彻底杜绝闪现「? / 未知用户」与按键堆叠
+const closingSnapshot = ref({
+  nickname: '',
+  avatarUrl: '',
+  duration: '',
+  wasActive: false,
+  wasIncoming: false,
+  hadInSessionControls: false,
+  hadShareBtn: false
+})
+
+function captureClosingSnapshot() {
+  closingSnapshot.value = {
+    nickname: call.peerNickname || closingSnapshot.value.nickname || '',
+    avatarUrl: avatarUrl.value || closingSnapshot.value.avatarUrl || '',
+    duration: isActive.value ? durationText.value : '',
+    wasActive: isActive.value,
+    wasIncoming: isIncoming.value,
+    hadInSessionControls: inSessionControls.value,
+    hadShareBtn: !!(call.isActive && call.screenShareSupported && !call.remoteScreenStream)
+  }
+}
+
+function triggerGracefulClose() {
+  if (isEnding.value) return
+  showSoundSettings.value = false
+  showShareSettings.value = false
+  stageTransitionMode.value = 'normal'
+  isEnding.value = true
+  if (endTimer) clearTimeout(endTimer)
+  endTimer = setTimeout(() => {
+    isEnding.value = false
+    minimized.value = false
+    endTimer = null
+  }, 340)
+}
 
 // 可拖拽 + 贴边吸附悬浮胶囊位置状态
 const MINI_POS_STORAGE_KEY = 'v2vc_mini_pos_v1'
@@ -1013,10 +1050,47 @@ onUnmounted(() => {
   window.removeEventListener('resize', handleWindowResize)
 })
 
+watch(
+  () => [call.isBusy, call.peerNickname, call.peerAvatar, call.state] as const,
+  ([busy, , ,], prev) => {
+    if (busy) {
+      if (endTimer) {
+        clearTimeout(endTimer)
+        endTimer = null
+      }
+      isEnding.value = false
+      captureClosingSnapshot()
+    } else if (prev && prev[0] && !isEnding.value) {
+      // 对方挂断或外部结束：同样沿用快照执行序列退场动效
+      triggerGracefulClose()
+    }
+  }
+)
+
 const isActive = computed(() => call.state === 'active')
 const isIncoming = computed(() => call.state === 'ringing')
 const inSessionControls = computed(() => call.state === 'active' || call.state === 'connecting' || call.state === 'recovering')
 const canMinimize = computed(() => call.isBusy && call.state !== 'ringing')
+
+const effectiveActive = computed(() => (isEnding.value ? closingSnapshot.value.wasActive : isActive.value))
+const effectiveIncoming = computed(() => (isEnding.value ? closingSnapshot.value.wasIncoming : isIncoming.value))
+const effectiveInSessionControls = computed(() =>
+  isEnding.value ? closingSnapshot.value.hadInSessionControls : inSessionControls.value
+)
+const effectiveShowShare = computed(() =>
+  isEnding.value
+    ? closingSnapshot.value.hadShareBtn
+    : !!(call.isActive && call.screenShareSupported && !call.remoteScreenStream)
+)
+const displayNickname = computed(() =>
+  isEnding.value ? closingSnapshot.value.nickname : (call.peerNickname || '')
+)
+const displayAvatarUrl = computed(() =>
+  isEnding.value ? closingSnapshot.value.avatarUrl : avatarUrl.value
+)
+const displayEndText = computed(() =>
+  closingSnapshot.value.duration ? `通话已结束 · ${closingSnapshot.value.duration}` : '通话已结束'
+)
 
 const durationText = computed(() => {
   const s = elapsed.value
@@ -1266,17 +1340,9 @@ function expand() {
 
 function finishCallWithTransition(action: () => void) {
   if (isEnding.value) return
-  showSoundSettings.value = false
-  showShareSettings.value = false
-  stageTransitionMode.value = 'normal'
-  isEnding.value = true
+  captureClosingSnapshot()
+  triggerGracefulClose()
   action()
-  if (endTimer) clearTimeout(endTimer)
-  endTimer = setTimeout(() => {
-    isEnding.value = false
-    minimized.value = false
-    endTimer = null
-  }, 220)
 }
 
 function handleEndCall() {
@@ -2174,6 +2240,19 @@ function handleDeclineCall() {
   &.is-incoming {
     gap: 64px;
   }
+
+  // 挂断反向错峰退场序列（各按钮原位依次轻盈缩收淡出，绝不堆叠错位）
+  &.is-ending {
+    pointer-events: none;
+
+    .v2vc-ctrl {
+      opacity: 0;
+      transform: translate3d(0, 12px, 0) scale(0.84);
+      transition:
+        opacity 200ms cubic-bezier(0.32, 0.72, 0, 1) var(--ctrl-out-delay, 0ms),
+        transform 240ms cubic-bezier(0.32, 0.72, 0, 1) var(--ctrl-out-delay, 0ms);
+    }
+  }
 }
 
 .v2vc-ctrl {
@@ -2548,9 +2627,9 @@ function handleDeclineCall() {
 }
 
 .v2vc-shell.is-ending {
-  transform: scale(0.97);
-  opacity: 0.85;
-  transition: transform 220ms cubic-bezier(0.32, 0.72, 0, 1), opacity 220ms ease;
+  transform: translate3d(0, 10px, 0) scale(0.96);
+  opacity: 0.78;
+  transition: transform 300ms cubic-bezier(0.32, 0.72, 0, 1) 120ms, opacity 260ms ease 120ms;
 }
 
 .v2vc-island-morph-enter-active {

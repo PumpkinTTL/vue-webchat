@@ -21,8 +21,8 @@
             class="v2-chat-header__title-btn"
             :class="{ 'is-typing': typingUsers.length > 0, 'is-flow': isFlowTitle }"
             :style="flowStyle"
-            :title="`${roomName} · 点击查看房间信息`"
-            @click="emit('toggle-info')"
+            :title="isPrivateRoom ? `${roomName} · 点击查看亲密关系` : `${roomName} · 点击查看亲密关系`"
+            @click="emit('toggle-intimacy-panel')"
           >
             <h2 class="v2-chat-header__title">
               <span class="v2-title-desktop">{{ roomName }}</span>
@@ -46,39 +46,6 @@
             </svg>
           </span>
 
-          <button
-            v-if="isPrivateRoom && typingUsers.length === 0"
-            type="button"
-            class="v2-intimacy-dot"
-            :class="{ 'is-lit': isPrivateBadgeLit, 'is-burst': showFloatingHearts, 'is-open': intimacyOpen }"
-            :style="intimacyInfo?.level_color ? { '--int-lv': intimacyInfo.level_color } : undefined"
-            :title="intimacyInfo ? `Lv.${intimacyInfo.current_level} ${intimacyInfo.level_name}` : '私密房间亲密度'"
-            aria-label="查看亲密度"
-            @click.stop="emit('toggle-intimacy-panel')"
-          >
-            <span v-if="isPrivateBadgeLit" class="v2-pulse-ring" aria-hidden="true" />
-            <template v-if="showFloatingHearts">
-              <span
-                v-for="ring in 3"
-                :key="`ring-${ring}-${heartsAnimationKey}`"
-                class="v2-burst-ring"
-                :class="`ring-${ring}`"
-                aria-hidden="true"
-              />
-              <span
-                v-for="spark in 8"
-                :key="`spark-${spark}-${heartsAnimationKey}`"
-                class="v2-burst-sparkle"
-                :class="`spark-${spark}`"
-                aria-hidden="true"
-              />
-              <span :key="`flash-${heartsAnimationKey}`" class="v2-burst-flash" aria-hidden="true" />
-            </template>
-            <svg class="v2-intimacy-heart" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <path d="M12 21s-7-4.5-9.3-8.6C.8 9.1 2.4 5 6.3 5c2.1 0 3.7 1.1 4.7 2.6C12 6.1 13.6 5 15.7 5c3.9 0 5.5 4.1 3.6 7.4C17 16.5 12 21 12 21z" />
-            </svg>
-          </button>
-
           <!-- 桌面端灵动输入胶囊：对方打字时丝滑弹性展开 -->
           <Transition name="v2-typing-pill-morph">
             <span v-if="typingUsers.length > 0" class="v2-typing-pill" role="status">
@@ -91,6 +58,42 @@
     </div>
 
     <div v-if="roomName" class="v2-chat-header__right">
+      <button
+        v-if="isPrivateRoom"
+        type="button"
+        class="v2-hbtn v2-intimacy-btn"
+        :class="{ 'is-lit': isPrivateBadgeLit, 'is-burst': showFloatingHearts, 'is-active': intimacyOpen }"
+        :style="intimacyInfo?.level_color ? { '--int-lv': intimacyInfo.level_color } : undefined"
+        :title="intimacyInfo ? `亲密关系 · Lv.${intimacyInfo.current_level} ${intimacyInfo.level_name}` : '亲密关系'"
+        aria-label="查看亲密度"
+        @click="emit('toggle-intimacy-panel')"
+      >
+        <span v-if="isPrivateBadgeLit" class="v2-pulse-ring" aria-hidden="true" />
+        <template v-if="showFloatingHearts">
+          <span
+            v-for="ring in 3"
+            :key="`ring-${ring}-${heartsAnimationKey}`"
+            class="v2-burst-ring"
+            :class="`ring-${ring}`"
+            aria-hidden="true"
+          />
+          <span
+            v-for="spark in 8"
+            :key="`spark-${spark}-${heartsAnimationKey}`"
+            class="v2-burst-sparkle"
+            :class="`spark-${spark}`"
+            aria-hidden="true"
+          />
+          <span :key="`flash-${heartsAnimationKey}`" class="v2-burst-flash" aria-hidden="true" />
+        </template>
+        <svg v-if="isPrivateBadgeLit || intimacyOpen" class="v2-intimacy-heart" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 21s-7-4.5-9.3-8.6C.8 9.1 2.4 5 6.3 5c2.1 0 3.7 1.1 4.7 2.6C12 6.1 13.6 5 15.7 5c3.9 0 5.5 4.1 3.6 7.4C17 16.5 12 21 12 21z" />
+        </svg>
+        <svg v-else class="v2-intimacy-heart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+        </svg>
+      </button>
+
       <button type="button" class="v2-hbtn" title="语音通话" aria-label="发起语音通话" @click="emit('voice-call')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92z" />
@@ -133,10 +136,9 @@
         aria-label="查看房间信息"
         @click="emit('toggle-info')"
       >
-        <svg viewBox="0 0 24 24" fill="currentColor">
-          <circle cx="6" cy="12" r="1.65" />
-          <circle cx="12" cy="12" r="1.65" />
-          <circle cx="18" cy="12" r="1.65" />
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="3" />
+          <path d="M15 4v16" />
         </svg>
       </button>
     </div>
@@ -398,6 +400,25 @@ const flowStyle = computed(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  background-image: linear-gradient(
+    110deg,
+    var(--v2-accent-ink) 0%,
+    var(--v2-accent-ink) 34%,
+    color-mix(in srgb, var(--v2-accent-ink) 28%, #ffffff) 50%,
+    var(--v2-accent-ink) 66%,
+    var(--v2-accent-ink) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: v2-typing-shimmer 2.1s linear infinite;
+}
+
+@keyframes v2-typing-shimmer {
+  0% { background-position: 120% 50%; }
+  100% { background-position: -120% 50%; }
 }
 
 .v2-typing-pill-morph-enter-active,
@@ -411,7 +432,7 @@ const flowStyle = computed(() => {
   transform: translate3d(-8px, 0, 0) scale(0.9);
 }
 
-// 手机端标题 ↔ 正在输入丝滑纵向形变切换
+// 手机端标题 ↔ 正在输入丝滑纵向形变切换 + 细腻文字流光
 .v2-title-typing-live {
   display: inline-flex;
   align-items: center;
@@ -426,6 +447,20 @@ const flowStyle = computed(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  background-image: linear-gradient(
+    110deg,
+    var(--v2-accent-ink) 0%,
+    var(--v2-accent-ink) 34%,
+    color-mix(in srgb, var(--v2-accent-ink) 28%, #ffffff) 50%,
+    var(--v2-accent-ink) 66%,
+    var(--v2-accent-ink) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: v2-typing-shimmer 2.1s linear infinite;
 }
 
 .v2-title-swap-enter-active,
@@ -452,33 +487,31 @@ const flowStyle = computed(() => {
   svg { width: 13px; height: 13px; }
 }
 
-.v2-intimacy-dot {
+.v2-intimacy-btn {
   position: relative;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--v2-ink-3);
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
   overflow: visible;
 
   .v2-intimacy-heart {
     position: relative;
     z-index: 2;
-    width: 12.5px;
-    height: 12.5px;
-    transition: transform 150ms ease;
+    width: 17.5px;
+    height: 17.5px;
+    transition: transform 160ms ease;
   }
 
-  &.is-lit { color: var(--int-lv, var(--v2-rose)); }
-  &.is-burst { transform: scale(1.16); color: var(--int-lv, var(--v2-rose)); }
-  &.is-open,
+  &.is-lit {
+    color: var(--int-lv, var(--v2-rose));
+  }
+
+  &.is-burst {
+    color: var(--int-lv, var(--v2-rose));
+
+    .v2-intimacy-heart {
+      transform: scale(1.14);
+    }
+  }
+
+  &.is-active,
   &:hover {
     background: color-mix(in srgb, var(--int-lv, var(--v2-rose)) 12%, transparent);
     color: var(--int-lv, var(--v2-rose));

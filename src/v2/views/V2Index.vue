@@ -249,6 +249,7 @@
           :online-users="currentRoom?.onlineUsers || 0"
           :ws-connected="wsConnected"
           :is-admin="userStore.isAdmin"
+          :is-owner="isCurrentRoomOwner"
           :message-stats="deletedStats"
           :intimacy-info="intimacyStore.currentIntimacy"
           @voice-call="handleAttachVoiceCall"
@@ -256,6 +257,7 @@
           @open-notes="openNotesFromInfo"
           @open-intimacy="openIntimacyFromInfo"
           @toggle-lock="handleToggleLock"
+          @toggle-private="handleTogglePrivate"
           @open-message-manager="openMessageManagerFromInfo"
           @open-member-manager="openMemberManagerFromInfo"
           @leave-room="handleLeaveRoomAction"
@@ -277,19 +279,22 @@
         />
 
         <V2IntimacyPanel
-          v-if="currentRoom?.isPrivate"
+          v-if="currentRoom"
           :visible="showIntimacyPanel"
-          :intimacy-info="intimacyStore.currentIntimacy"
+          :intimacy-info="currentRoom.isPrivate ? intimacyStore.currentIntimacy : null"
           :levels="intimacyStore.levels"
           :interaction="intimacyStore.interaction"
           :current-user="userStore.userInfo"
           :partner="intimacyPartner"
           :room-id="currentRoom?.id"
+          :is-private-room="!!currentRoom.isPrivate"
+          :is-owner="isCurrentRoomOwner"
           :total-users="currentRoom?.totalUsers || 0"
           :is-both-online="currentRoom?.totalUsers === 2 && currentRoom?.onlineUsers === 2"
           @close="handleCloseIntimacyPanel"
           @toggle-exp-toast="handleToggleExpToast"
           @toggle-bond-effect="handleToggleBondEffect"
+          @toggle-private="handleTogglePrivate"
         />
         </div>
       </div>
@@ -358,13 +363,31 @@
           </div>
         </div>
 
+        <div class="v2-form-toggle">
+          <div class="v2-form-toggle__text">
+            <span class="v2-form-toggle__title">设为亲密房间</span>
+            <span class="v2-form-toggle__sub">限 2 人加入，解锁亲密等级与双人笔记（创建后也可随时更改）</span>
+          </div>
+          <button
+            type="button"
+            class="v2-form-switch"
+            :class="{ 'is-on': createRoomForm.private }"
+            role="switch"
+            :aria-checked="createRoomForm.private"
+            aria-label="设为亲密房间"
+            @click="createRoomForm.private = !createRoomForm.private"
+          >
+            <span />
+          </button>
+        </div>
+
         <label class="v2-field">
           <span>房间密码（选填）</span>
           <input
             v-model="createRoomForm.password"
             type="password"
             maxlength="20"
-            placeholder="设置密码后自动成为私密房间"
+            placeholder="选填，设置后加入房间需要输入密码"
             autocomplete="new-password"
           />
         </label>
@@ -565,6 +588,7 @@ const {
   handleRefresh,
   handleLeaveRoomAction,
   handleToggleLock,
+  handleTogglePrivate,
   handleMessageManagerChanged,
   handleScrollChange,
   handleScrollToNewMessage,
@@ -599,6 +623,12 @@ const {
 const showRoomInfoPanel = ref(false)
 const showMessageManager = ref(false)
 const showMemberManager = ref(false)
+
+const isCurrentRoomOwner = computed(() => {
+  const ownerId = Number(currentRoom.value?.owner_id || 0)
+  const myId = Number(userStore.userInfo?.id || 0)
+  return ownerId > 0 && myId > 0 && ownerId === myId
+})
 
 const toggleRoomInfoPanel = () => {
   const next = !showRoomInfoPanel.value
@@ -1103,6 +1133,66 @@ const handleToggleTheme = () => {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.v2-form-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--v2-bg-pill);
+}
+
+.v2-form-toggle__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.v2-form-toggle__title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--v2-ink-1);
+}
+
+.v2-form-toggle__sub {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--v2-ink-3);
+}
+
+.v2-form-switch {
+  width: 40px;
+  height: 23px;
+  padding: 2.5px;
+  border-radius: 999px;
+  border: none;
+  background: var(--v2-bg-pill-hover);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  transition: background-color 180ms ease;
+
+  span {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--v2-ink-on-accent);
+    box-shadow: 0 1px 2px rgba(48, 39, 27, 0.08);
+    transition: transform 220ms cubic-bezier(0.22, 1.12, 0.36, 1);
+  }
+
+  &.is-on {
+    background: var(--v2-accent);
+
+    span {
+      transform: translateX(17px);
+    }
+  }
 }
 
 .v2-seg-row {

@@ -150,6 +150,41 @@
             </section>
           </div>
 
+          <!-- 3.5 房主设置（仅房间创建者可见） -->
+          <div v-if="isOwner && !room.isKaraoke" class="v2-info-group">
+            <div class="v2-info-label">房主设置</div>
+            <section class="v2-info-card">
+              <div class="v2-info-row is-with-sub">
+                <span class="v2-info-ic" :class="{ 'is-rose': isPrivate }" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" :fill="isPrivate ? 'currentColor' : 'none'" :stroke="isPrivate ? 'none' : 'currentColor'" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 21s-7-4.5-9.3-8.6C.8 9.1 2.4 5 6.3 5c2.1 0 3.7 1.1 4.7 2.6C12 6.1 13.6 5 15.7 5c3.9 0 5.5 4.1 3.6 7.4C17 16.5 12 21 12 21z" />
+                  </svg>
+                </span>
+                <div class="v2-info-row__text">
+                  <span class="v2-info-row__label">亲密房间</span>
+                  <span class="v2-info-row__sub">
+                    {{
+                      !isPrivate && totalUsers > 2
+                        ? '当前超过 2 人，无法设为亲密房间'
+                        : '仅 2 人房间可开启，解锁亲密度与双人笔记'
+                    }}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="v2-switch"
+                  :class="{ 'is-on': isPrivate, 'is-disabled': !isPrivate && totalUsers > 2 }"
+                  role="switch"
+                  :aria-checked="isPrivate"
+                  aria-label="切换亲密房间"
+                  @click="emit('toggle-private')"
+                >
+                  <span />
+                </button>
+              </div>
+            </section>
+          </div>
+
           <!-- 4. 管理员工具 -->
           <div v-if="isAdmin" class="v2-info-group">
             <div class="v2-info-label">房间管理</div>
@@ -238,6 +273,7 @@ const props = withDefaults(
     onlineUsers?: number
     wsConnected?: boolean
     isAdmin?: boolean
+    isOwner?: boolean
     messageStats?: DeletedMessageStats
     intimacyInfo?: IntimacyInfo | null
   }>(),
@@ -246,6 +282,7 @@ const props = withDefaults(
     onlineUsers: 0,
     wsConnected: false,
     isAdmin: false,
+    isOwner: false,
     messageStats: () => ({
       count: 0,
       active: 0,
@@ -267,6 +304,7 @@ const emit = defineEmits<{
   'open-notes': []
   'open-intimacy': []
   'toggle-lock': []
+  'toggle-private': []
   'open-message-manager': []
   'open-member-manager': []
   'leave-room': [room: any]
@@ -312,8 +350,8 @@ const roomDescription = computed(() => {
 
 const roomTypeLabel = computed(() => {
   if (props.room?.isKaraoke || props.room?.room_type === 'karaoke') return 'K 歌房'
-  if (isPrivate.value) return '私密双人空间'
-  return '公开聊天室'
+  if (isPrivate.value) return '亲密双人房'
+  return '普通房间'
 })
 
 const bodyRef = ref<HTMLElement>()
@@ -653,6 +691,31 @@ onBeforeUnmount(() => {
   color: var(--v2-ink-1);
 }
 
+.v2-info-row.is-with-sub {
+  min-height: 54px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.v2-info-row__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  .v2-info-row__label {
+    flex: none;
+    line-height: 1.3;
+  }
+}
+
+.v2-info-row__sub {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--v2-ink-3);
+}
+
 .v2-info-val {
   display: inline-flex;
   align-items: center;
@@ -719,6 +782,10 @@ onBeforeUnmount(() => {
     span {
       transform: translateX(18px);
     }
+  }
+
+  &.is-disabled {
+    opacity: 0.45;
   }
 }
 

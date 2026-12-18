@@ -799,56 +799,101 @@ const handleFileAction = () => {
   }
 }
 
-// 语音 / 音频气泡：短语音仅保留声波图标 + 时长（彻底隐藏多余进度条与大播放圆钮）；音乐文件保留完整播控
+// 语音 / 音频气泡：紧凑播放钮 + 稳态不飘移时长 + 齐整细进度条
 .v2-audio-box,
 .v2-file-box.is-audio {
   :deep(.audio-bubble) {
     background: transparent !important;
     border: none !important;
     box-shadow: none !important;
-    padding: 1px 0 !important;
-    min-width: 172px;
+    padding: 2px 2px !important;
+    min-width: 176px;
+    display: flex;
+    align-items: center;
     gap: 10px;
   }
 
   :deep(.audio-bubble.is-voice) {
-    min-width: 78px !important;
-    padding: 1px 2px !important;
-    gap: 0 !important;
+    min-width: 164px !important;
+    max-width: 224px;
+    padding: 2px 2px !important;
+    gap: 10px !important;
     cursor: pointer;
 
-    .ab-play,
-    .ab-track {
-      display: none !important;
+    .ab-play {
+      width: 30px !important;
+      height: 30px !important;
+      flex-shrink: 0;
+
+      .ab-glyph {
+        width: 13px !important;
+        height: 13px !important;
+      }
     }
 
     .ab-body {
-      width: 100%;
+      flex: 1;
+      min-width: 108px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 6px;
     }
 
     .ab-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 8px;
+      height: 16px;
       margin: 0 !important;
     }
 
     .ab-voice-icon {
-      width: 17px;
-      height: 17px;
+      width: 16px;
+      height: 16px;
       flex-shrink: 0;
+      display: block;
     }
 
     .ab-time {
-      font-size: 13.5px !important;
+      display: inline-block;
+      min-width: 28px;
+      text-align: right;
+      font-size: 12.5px !important;
       font-weight: 500;
+      line-height: 1;
       font-variant-numeric: tabular-nums;
+      white-space: nowrap;
       color: var(--v2-ink-1) !important;
     }
 
+    .ab-track {
+      height: 4px !important;
+      border-radius: 999px !important;
+      margin: 0 !important;
+      cursor: pointer;
+    }
+
+    .ab-bar {
+      border-radius: 999px !important;
+    }
+
+    .ab-thumb {
+      width: 9px !important;
+      height: 9px !important;
+      border-width: 1.5px !important;
+    }
+
     &.is-playing .ab-voice-icon {
-      animation: v2-voice-pulse 900ms ease-in-out infinite;
+      animation: v2-voice-fade 1s ease-in-out infinite;
+    }
+
+    .ab-error {
+      display: block;
+      margin-top: 3px;
+      font-size: 11px;
+      color: var(--v2-danger);
     }
   }
 
@@ -903,12 +948,12 @@ const handleFileAction = () => {
 
 .v2-msg-item.is-me .v2-audio-box,
 .v2-msg-item.is-me .v2-file-box.is-audio {
-  :deep(.audio-bubble.is-voice .ab-head) {
-    flex-direction: row-reverse;
-  }
-
   :deep(.audio-bubble.is-voice .ab-time) {
     color: var(--v2-bubble-me-ink) !important;
+  }
+
+  :deep(.audio-bubble.is-voice .ab-error) {
+    color: var(--v2-bubble-me-ink-muted);
   }
 
   :deep(.ab-play) {
@@ -984,9 +1029,9 @@ const handleFileAction = () => {
   opacity: 0.88;
 }
 
-@keyframes v2-voice-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.92); }
+@keyframes v2-voice-fade {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
 }
 .v2-text { white-space: pre-wrap; }
 .v2-links { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }

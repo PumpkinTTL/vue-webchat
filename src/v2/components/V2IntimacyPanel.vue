@@ -22,7 +22,38 @@
         </header>
 
         <div ref="bodyRef" class="v2-int-body">
-          <template v-if="intimacyInfo">
+          <!-- 非亲密房间说明态 -->
+          <template v-if="!isPrivateRoom">
+            <section class="v2-int-stage v2-int-stage--empty v2-stagger" style="--stagger: 0">
+              <div class="v2-int-not-private-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 21s-7-4.5-9.3-8.6C.8 9.1 2.4 5 6.3 5c2.1 0 3.7 1.1 4.7 2.6C12 6.1 13.6 5 15.7 5c3.9 0 5.5 4.1 3.6 7.4C17 16.5 12 21 12 21z" />
+                </svg>
+              </div>
+              <h4 class="v2-int-empty-title">当前不是亲密房间</h4>
+              <p class="v2-int-desc">
+                <template v-if="isOwner && totalUsers <= 2">
+                  作为房间创建者，开启亲密房间后（满 2 人）即可解锁亲密等级、双人在线流光与双人笔记。
+                </template>
+                <template v-else-if="isOwner && totalUsers > 2">
+                  当前房间成员超过 2 人，无法设为亲密房间；仅限 2 人以内的房间可由创建者开启。
+                </template>
+                <template v-else>
+                  亲密关系、羁绊等级与双方在线流光仅在双人亲密房间开启，可由房间创建者在房间信息中设置。
+                </template>
+              </p>
+              <button
+                v-if="isOwner && totalUsers <= 2"
+                type="button"
+                class="v2-int-enable-btn"
+                @click="emit('toggle-private')"
+              >
+                设为亲密房间
+              </button>
+            </section>
+          </template>
+
+          <template v-else-if="intimacyInfo">
             <!-- 1. 灵动柔光双人羁绊舞台 -->
             <section class="v2-int-stage v2-stagger" style="--stagger: 0">
               <!-- 纸感水彩呼吸光晕（极柔和，无生硬霓虹） -->
@@ -473,6 +504,8 @@ const props = withDefaults(
       avatar?: string
     }
     isBothOnline?: boolean
+    isPrivateRoom?: boolean
+    isOwner?: boolean
     totalUsers?: number
     roomId?: number | string
   }>(),
@@ -480,6 +513,8 @@ const props = withDefaults(
     currentUser: null,
     partner: undefined,
     isBothOnline: false,
+    isPrivateRoom: true,
+    isOwner: false,
     totalUsers: 0,
     roomId: ''
   }
@@ -489,6 +524,7 @@ const emit = defineEmits<{
   close: []
   'toggle-exp-toast': [value: boolean]
   'toggle-bond-effect': [value: boolean]
+  'toggle-private': []
 }>()
 
 const serverUrl = import.meta.env.VITE_SERVER_URL || ''
@@ -1167,6 +1203,22 @@ onBeforeUnmount(() => {
   align-items: center;
 }
 
+.v2-int-not-private-icon {
+  width: 52px;
+  height: 52px;
+  margin: 4px auto 12px;
+  border-radius: 16px;
+  background: var(--v2-bg-pill);
+  color: var(--v2-ink-2);
+  display: grid;
+  place-items: center;
+
+  svg {
+    width: 22px;
+    height: 22px;
+  }
+}
+
 .v2-int-empty-title {
   position: relative;
   z-index: 1;
@@ -1184,6 +1236,31 @@ onBeforeUnmount(() => {
   line-height: 1.55;
   color: var(--v2-ink-3);
   max-width: 248px;
+}
+
+.v2-int-enable-btn {
+  position: relative;
+  z-index: 1;
+  margin-top: 14px;
+  height: 34px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 999px;
+  background: var(--v2-accent);
+  color: var(--v2-ink-on-accent);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 150ms ease, transform 150ms ease;
+
+  &:hover {
+    opacity: 0.92;
+  }
+
+  &:active {
+    transform: scale(0.97);
+  }
 }
 
 .v2-int-online-chip {

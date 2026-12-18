@@ -711,8 +711,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
-  /** 增强链路不可用时使用系统媒体播放，不改变麦克风处理设置。 */
-  function playRemoteViaElement(stream: MediaStream) {
+  function ensureRemoteAudioElement(): HTMLAudioElement {
     if (!remoteAudioEl) {
       const el = document.createElement('audio')
       el.autoplay = true
@@ -730,20 +729,50 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       document.body.appendChild(el)
       remoteAudioEl = el
     }
-    if (remoteAudioEl.srcObject !== stream) {
+    return remoteAudioEl
+  }
+
+  /** 增强链路不可用时使用系统媒体播放，不改变麦克风处理设置。 */
+  function playRemoteViaElement(stream: MediaStream) {
+    const el = ensureRemoteAudioElement()
+    if (el.srcObject !== stream) {
       remoteElementPlayRequest++
       remoteElementPlayPending = false
-      remoteAudioEl.srcObject = stream
+      el.srcObject = stream
     }
-    remoteAudioEl.muted = speakerMuted.value
+    el.muted = speakerMuted.value
     try {
-      remoteAudioEl.volume = Math.min(1, remoteGainValue.value)
+      el.volume = Math.min(1, remoteGainValue.value)
     } catch (e) {
       // iOS 上 volume 只读，用系统音量控制
     }
     elementPlayback.value = true
     remoteLevelVisible.value = false
     playRemoteElement()
+  }
+
+  /**
+   * Chromium（安卓 Chrome / 桌面 Chrome）已知限制（crbug.com/933677）：
+   * WebRTC 远端流直接交给 AudioContext 时，若没有绑定该流的静音 <audio> 保持拉流，
+   * 解码管线不会启动，MediaStreamAudioSourceNode 输出全 0 静音。
+   * 仅在非 iOS 平台走 Web Audio 时保持静音拉流，不产生双重声音，也不影响 iOS 录屏策略。
+   */
+  function keepRemoteElementMuted(stream: MediaStream) {
+    const el = ensureRemoteAudioElement()
+    el.muted = true
+    if (el.srcObject !== stream) {
+      remoteElementPlayRequest++
+      remoteElementPlayPending = false
+      el.srcObject = stream
+    }
+    if (!el.paused || remoteElementPlayPending) return
+    const request = ++remoteElementPlayRequest
+    remoteElementPlayPending = true
+    void el.play().catch(() => {}).finally(() => {
+      if (request === remoteElementPlayRequest) {
+        remoteElementPlayPending = false
+      }
+    })
   }
 
   function playRemoteElement() {
@@ -921,7 +950,11 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     remoteLevelVisible.value = !!remoteLevelAnalyser && enhanced
     if (enhanced) {
       if (remoteFallbackTimer) { clearTimeout(remoteFallbackTimer); remoteFallbackTimer = null }
-      detachRemoteElement()
+      if (isIOSDevice()) {
+        detachRemoteElement()
+      } else {
+        keepRemoteElementMuted(remoteStream)
+      }
       remotePlayBlocked.value = false
       if (useMediaPlayback) startMediaPlayback()
       liveMediaPlayback?.setMuted(speakerMuted.value)
@@ -1070,7 +1103,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     lines.push(`audioClock: ${audioCtx?.currentTime ?? 'n/a'} rate=${audioCtx?.sampleRate ?? 'n/a'} baseLatency=${audioCtx?.baseLatency ?? 'n/a'} outputLatency=${audioCtx?.outputLatency ?? 'n/a'}`)
     lines.push(`playback: ${mediaPlaybackActive ? 'media-file' : elementPlayback.value ? 'raw-rtc-element' : 'webaudio'}`)
     lines.push(`liveMedia: requested=${useMediaPlayback} active=${mediaPlaybackActive} ${JSON.stringify(liveMediaPlayback?.stats() || null)}`)
-    lines.push(`nativeRenderer: attached=${!!remoteAudioEl?.srcObject} paused=${remoteAudioEl?.paused ?? 'n/a'}`)
+    lines.push(`nativeRenderer: attached=${!!remoteAudioEl?.srcObject} paused=${remoteAudioEl?.paused ?? 'n/a'} muted=${remoteAudioEl?.muted ?? 'n/a'}`)
     lines.push(
       `level: local=${localLevel.value.toFixed(2)} remote=${remoteLevel.value.toFixed(2)}`
     )

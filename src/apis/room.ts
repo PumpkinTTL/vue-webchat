@@ -25,6 +25,7 @@ export interface CreateRoomParams {
   name: string
   description?: string
   password?: string
+  private?: 0 | 1
   room_type?: 'chat' | 'karaoke'
 }
 
@@ -189,6 +190,17 @@ export function toggleRoomLock(roomId: number, lock: 0 | 1) {
     url: '/room/toggleLock',
     method: 'post',
     data: { room_id: roomId, lock }
+  })
+}
+
+/**
+ * 设置/取消亲密房间（仅房间创建者）
+ */
+export function toggleRoomPrivate(roomId: number, isPrivate: 0 | 1) {
+  return request<{ code: number; msg: string; data: { private: number } }>({
+    url: '/room/togglePrivate',
+    method: 'post',
+    data: { room_id: roomId, private: isPrivate }
   })
 }
 
