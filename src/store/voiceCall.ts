@@ -208,6 +208,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let remoteMediaOutput: MediaStreamAudioDestinationNode | null = null
   let liveMediaPlayback: LiveMediaPlayback | null = null
   let mediaPlaybackRequest = 0
+  /** 仅识别绑定到通话麦克风的那条发送轨，防止屏幕共享的预留音频轨覆盖远端语音。 */
+  const voiceAudioSenders = new WeakMap<RTCPeerConnection, RTCRtpSender>()
   /** 人声增强 EQ */
   let remoteEQ: BiquadFilterNode | null = null
   /** 麦克风电平表节点（analyser 经 0 增益接 destination 才会被持续采样） */
@@ -1235,7 +1237,12 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
 
     conn.ontrack = (ev) => {
-      if (pc !== conn || screenShare.handleTrack(ev)) return
+      if (pc !== conn) return
+      const voiceSender = voiceAudioSenders.get(conn)
+      if (voiceSender) {
+        // ontrack 可能在 setRemoteDescription 完成前触发；按发送器身份判断，不能等屏幕共享模块再绑定 mid。
+        if (ev.transceiver?.sender !== voiceSender) return
+      } else if (screenShare.handleTrack(ev)) return
       if (ev.track.kind !== 'audio') return
       // Safari 有时不给 streams，只能从 track 自己拼一个，否则永远没有远端声音
       const stream = ev.streams[0] || new MediaStream([ev.track])
@@ -1443,7 +1450,10 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
    */
   function addLocalTracks(conn: RTCPeerConnection) {
     if (!localStream) return
-    localStream.getTracks().forEach((t) => conn.addTrack(t, localStream!))
+    localStream.getTracks().forEach((track) => {
+      const sender = conn.addTrack(track, localStream!)
+      if (track.kind === 'audio') voiceAudioSenders.set(conn, sender)
+    })
   }
 
   /** 刷新恢复时只重建 PeerConnection，保留仍在工作的麦克风采集链。 */

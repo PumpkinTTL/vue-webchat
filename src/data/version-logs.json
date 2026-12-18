@@ -1,9 +1,19 @@
 {
   "versions": [
     {
-      "version": "2.3.0",
+      "version": "2.3.1",
       "date": "2026-12-18",
       "isCurrent": true,
+      "features": {
+        "修复": [
+          "<strong>通话无声</strong> - 修复部分设备上普通语音通话单向无声、对方听不到说话的问题，同时保留屏幕共享功能"
+        ]
+      }
+    },
+    {
+      "version": "2.3.0",
+      "date": "2026-12-18",
+      "isCurrent": false,
       "features": {
         "新增": [
           "<strong>成员管理</strong> - 管理员可在房间管理面板查看成员并按需移除，同时保留房间与历史消息",
