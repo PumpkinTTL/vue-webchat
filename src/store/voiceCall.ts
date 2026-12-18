@@ -208,8 +208,11 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let remoteMediaOutput: MediaStreamAudioDestinationNode | null = null
   let liveMediaPlayback: LiveMediaPlayback | null = null
   let mediaPlaybackRequest = 0
-  /** 仅识别绑定到通话麦克风的那条发送轨，防止屏幕共享的预留音频轨覆盖远端语音。 */
-  const voiceAudioSenders = new WeakMap<RTCPeerConnection, RTCRtpSender>()
+  /** 记录每个连接上真正的通话麦克风轨，接收端只播放与它配对的接收轨。 */
+  const voiceAudioTracks = new WeakMap<RTCPeerConnection, MediaStreamTrack>()
+  /** 屏幕共享专用的第二条 audio m-line；普通通话播放必须明确排除这个 mid。 */
+  const screenAudioMids = new WeakMap<RTCPeerConnection, string>()
+  const watchedRemoteTracks = new WeakSet<MediaStreamTrack>()
   /** 人声增强 EQ */
   let remoteEQ: BiquadFilterNode | null = null
   /** 麦克风电平表节点（analyser 经 0 增益接 destination 才会被持续采样） */
@@ -1086,14 +1089,22 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     if (pc) {
       lines.push(`pc: ${pc.connectionState}/${pc.iceConnectionState}`)
       lines.push(`signaling: ${pc.signalingState} remoteDescription=${!!pc.remoteDescription} queuedIce=${pendingCandidates.length}`)
+      const localVoiceTrack = localStream?.getAudioTracks()[0]
+      const voiceTransceiver = localVoiceTrack
+        ? pc.getTransceivers().find(t => t.sender.track === localVoiceTrack)
+        : null
+      const playbackTrack = remoteStream?.getAudioTracks()[0]
+      lines.push(
+        `voiceRoute: localMid=${voiceTransceiver?.mid ?? 'none'} receiver=${voiceTransceiver?.receiver.track.id ?? 'none'} playback=${playbackTrack?.id ?? 'none'} matched=${!!playbackTrack && playbackTrack === voiceTransceiver?.receiver.track}`
+      )
       try {
         const stats = await pc.getStats()
         stats.forEach((r: any) => {
           if (r.type === 'outbound-rtp' && r.kind === 'audio') {
-            lines.push(`out: bytes=${r.bytesSent} pkts=${r.packetsSent}`)
+            lines.push(`out: mid=${r.mid ?? 'n/a'} bytes=${r.bytesSent} pkts=${r.packetsSent}`)
           } else if (r.type === 'inbound-rtp' && r.kind === 'audio') {
             lines.push(
-              `in: bytes=${r.bytesReceived} pkts=${r.packetsReceived} level=${r.audioLevel ?? 'n/a'}`
+              `in: mid=${r.mid ?? 'n/a'} bytes=${r.bytesReceived} pkts=${r.packetsReceived} level=${r.audioLevel ?? 'n/a'}`
             )
           }
         })
@@ -1217,6 +1228,43 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
+  /**
+   * 找出与本地通话麦克风配对的远端接收轨。
+   * 不用 RTCRtpSender 对象身份：不同浏览器可能延迟暴露或包装 sender，
+   * 但 sender.track 与本地 MediaStreamTrack 的引用一致。
+   */
+  function expectedVoiceRemoteTrack(conn: RTCPeerConnection): MediaStreamTrack | null {
+    if (typeof conn.getTransceivers !== 'function') return null
+    const transceivers = conn.getTransceivers()
+    const screenAudioMid = screenAudioMids.get(conn)
+    if (screenAudioMid) {
+      const voiceTransceiver = transceivers.find((item) =>
+        item.receiver.track?.kind === 'audio'
+        && typeof item.mid === 'string'
+        && item.mid !== screenAudioMid
+      )
+      if (voiceTransceiver?.receiver.track) return voiceTransceiver.receiver.track
+    }
+    const localTrack = voiceAudioTracks.get(conn)
+    if (!localTrack) return null
+    const transceiver = transceivers.find((item) => item.sender.track === localTrack)
+    const remoteTrack = transceiver?.receiver.track
+    return remoteTrack?.kind === 'audio' ? remoteTrack : null
+  }
+
+  function attachVoiceTrack(conn: RTCPeerConnection, expected?: MediaStreamTrack | null) {
+    const track = expected || expectedVoiceRemoteTrack(conn)
+    if (!track || track.kind !== 'audio' || remoteStream?.getAudioTracks()[0] === track) return
+    const stream = new MediaStream([track])
+    attachRemoteAudio(stream)
+    if (!watchedRemoteTracks.has(track)) {
+      watchedRemoteTracks.add(track)
+      track.addEventListener('unmute', () => {
+        if (remoteStream === stream) void resumeRemotePlayback()
+      })
+    }
+  }
+
   function createPeer(): RTCPeerConnection {
     const conn = new RTCPeerConnection({ iceServers: ICE_SERVERS })
 
@@ -1238,18 +1286,13 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
     conn.ontrack = (ev) => {
       if (pc !== conn) return
-      const voiceSender = voiceAudioSenders.get(conn)
-      if (voiceSender) {
-        // ontrack 可能在 setRemoteDescription 完成前触发；按发送器身份判断，不能等屏幕共享模块再绑定 mid。
-        if (ev.transceiver?.sender !== voiceSender) return
-      } else if (screenShare.handleTrack(ev)) return
       if (ev.track.kind !== 'audio') return
-      // Safari 有时不给 streams，只能从 track 自己拼一个，否则永远没有远端声音
-      const stream = ev.streams[0] || new MediaStream([ev.track])
-      attachRemoteAudio(stream)
-      ev.track.addEventListener('unmute', () => {
-        if (remoteStream === stream) void resumeRemotePlayback()
-      })
+      const screenAudioMid = screenAudioMids.get(conn)
+      if (screenAudioMid && ev.transceiver?.mid === screenAudioMid) return
+      const localVoiceTrack = voiceAudioTracks.get(conn)
+      if (!screenAudioMid && localVoiceTrack && ev.transceiver?.sender?.track !== localVoiceTrack) return
+      if (!screenAudioMid && !localVoiceTrack && screenShare.handleTrack(ev)) return
+      attachVoiceTrack(conn, ev.track)
     }
 
     // 关键：连接真正建立后切换到 active（修复一直显示"连接中"）
@@ -1257,6 +1300,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       if (pc !== conn) return
       const s = conn.connectionState
       if (s === 'connected') {
+        attachVoiceTrack(conn)
         if (state.value === 'connecting') {
           if (connectWatchdog) {
             clearTimeout(connectWatchdog)
@@ -1280,6 +1324,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     conn.oniceconnectionstatechange = () => {
       if (pc !== conn) return
       if (conn.iceConnectionState === 'connected' || conn.iceConnectionState === 'completed') {
+        attachVoiceTrack(conn)
         if (state.value === 'connecting') {
           if (connectWatchdog) {
             clearTimeout(connectWatchdog)
@@ -1315,6 +1360,9 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     if (!payload.sdp) return
     if (payload.type === 'offer') {
       if (conn.signalingState !== 'stable') return
+      if (typeof payload.screenAudioMid === 'string' && payload.screenAudioMid) {
+        screenAudioMids.set(conn, payload.screenAudioMid)
+      }
       await conn.setRemoteDescription(payload.sdp)
     } else if (payload.type === 'answer') {
       if (conn.signalingState !== 'have-local-offer') return
@@ -1451,8 +1499,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   function addLocalTracks(conn: RTCPeerConnection) {
     if (!localStream) return
     localStream.getTracks().forEach((track) => {
-      const sender = conn.addTrack(track, localStream!)
-      if (track.kind === 'audio') voiceAudioSenders.set(conn, sender)
+      conn.addTrack(track, localStream!)
+      if (track.kind === 'audio') voiceAudioTracks.set(conn, track)
     })
   }
 
@@ -1714,6 +1762,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       scheduleAudioStats()
       stopRingtone()
       persistCallSnapshot()
+      if (pc) attachVoiceTrack(pc)
     }
   }
 
@@ -1749,6 +1798,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         await conn.setLocalDescription(offer)
         if (pc !== conn || !isCurrent()) return
         const screenMids = screenShare.getMids()
+        if (screenMids.audio) screenAudioMids.set(conn, screenMids.audio)
         useWebSocketStore().voiceSignal(resumingCallId, {
           type: 'offer',
           sdp: conn.localDescription,
@@ -1839,6 +1889,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         await conn.setLocalDescription(offer)
         if (generation !== callGeneration || pc !== conn) return
         const screenMids = screenShare.getMids()
+        if (screenMids.audio) screenAudioMids.set(conn, screenMids.audio)
         ws.voiceSignal(callId.value, {
           type: 'offer',
           sdp: conn.localDescription,
