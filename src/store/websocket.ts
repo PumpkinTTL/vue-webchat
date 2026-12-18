@@ -66,6 +66,7 @@ import type {
 } from '@/types/websocket'
 import { getToken } from '@/utils/storage'
 import { keepSessionAlive } from '@/utils/request'
+import { appPath } from '@/utils/appPath'
 
 /**
  * 连接恢复的原因（供上层做 HTTP 兜底补拉，区分场景）
@@ -937,7 +938,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
       case 'session_revoked':
         disconnect()
         localStorage.removeItem('userInfo')
-        window.location.replace('/login')
+        window.location.replace(appPath('/login'))
         break
 
       case 'admin_changed':

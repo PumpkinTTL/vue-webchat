@@ -169,14 +169,14 @@
               </span>
               <span class="v2-row__label">版本日志</span>
               <span class="v2-row__val tabular">
-                v{{ currentVersion || '2.2.0' }}
+                v{{ currentVersion || '2.3.0' }}
                 <svg class="v2-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="m9 18 6-6-6-6" />
                 </svg>
               </span>
             </button>
 
-            <a v-if="adminAllowed" class="v2-row is-btn" href="/admin" target="_blank" rel="noopener">
+            <router-link v-if="adminAllowed" class="v2-row is-btn" to="/admin" target="_blank" rel="noopener">
               <span class="v2-row__ic" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
@@ -189,7 +189,7 @@
                   <path d="M7 17 17 7M7 7h10v10" />
                 </svg>
               </span>
-            </a>
+            </router-link>
 
             <router-link class="v2-row is-btn" to="/v1">
               <span class="v2-row__ic" aria-hidden="true">

@@ -63,7 +63,7 @@
             <strong>后台管理</strong>
             <span>聊天记录、用户、房间与令牌</span>
           </div>
-          <a class="me-link" href="/admin" target="_blank" rel="noopener">打开后台</a>
+          <router-link class="me-link" to="/admin" target="_blank" rel="noopener">打开后台</router-link>
         </div>
 
         <div class="me-row">

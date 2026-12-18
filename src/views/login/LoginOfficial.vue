@@ -195,6 +195,7 @@ import V2FeedbackHost from '@/v2/components/base/V2FeedbackHost.vue'
 import { v2Toast } from '@/v2/composables/useV2Feedback'
 import { login, logAccess } from '@/apis/auth'
 import { getRealIpFromThirdParty } from '@/utils/ip'
+import { appPath } from '@/utils/appPath'
 import {
   saveUserInfo,
   saveLoginCredentials,
@@ -302,7 +303,7 @@ const handleLogin = async () => {
       // 账号已封禁，跳转到道别页面
       v2Toast.error('账号无限期停用')
       setTimeout(() => {
-        window.location.href = '/farewell.html'
+        window.location.href = appPath('/farewell.html')
       }, 1500)
     } else {
       v2Toast.error(result.msg || '登录失败')

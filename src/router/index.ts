@@ -14,7 +14,7 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/',
-    alias: '/v2',
+    ...(import.meta.env.BASE_URL === '/' ? { alias: '/v2' } : {}),
     name: 'HomeV2',
     component: () => import('@/v2/views/V2Index.vue'),
     meta: {
@@ -52,7 +52,7 @@ const routes: RouteRecordRaw[] = [
 ]
 
 const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHistory(import.meta.env.BASE_URL),
   routes
 })
 

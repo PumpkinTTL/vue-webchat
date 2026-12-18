@@ -3,6 +3,7 @@ import type { AxiosInstance, InternalAxiosRequestConfig, AxiosResponse } from 'a
 import { message } from 'ant-design-vue'
 import { clearUserInfo, getUserInfo, saveUserInfo } from '@/utils/storage'
 import type { UserInfo } from '@/utils/storage'
+import { appPath } from '@/utils/appPath'
 
 // 创建axios实例
 const service: AxiosInstance = axios.create({
@@ -106,7 +107,7 @@ service.interceptors.response.use(
         message.error('登录已过期，请重新登录')
         // 延迟跳转，让用户看到提示
         setTimeout(() => {
-          if (!getUserInfo()) window.location.href = '/login'
+          if (!getUserInfo()) window.location.href = appPath('/login')
         }, 1500)
         return Promise.reject(error)
       }
