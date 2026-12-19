@@ -16,13 +16,18 @@ const RADIUS = 42
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS
 const clamped = computed(() => Math.min(100, Math.max(0, props.progress)))
 const dashOffset = computed(() => CIRCUMFERENCE * (1 - clamped.value / 100))
+const rootStyle = computed(() => ({
+  width: `${props.size}px`,
+  height: `${props.size}px`,
+  '--up-size': `${props.size}px`
+}))
 </script>
 
 <template>
   <div
     class="upload-progress"
     :class="onMedia ? 'upload-progress--media' : 'upload-progress--inline'"
-    :style="{ width: `${size}px`, height: `${size}px` }"
+    :style="rootStyle"
     role="progressbar"
     :aria-valuenow="Math.round(clamped)"
     aria-valuemin="0"
@@ -49,9 +54,14 @@ const dashOffset = computed(() => CIRCUMFERENCE * (1 - clamped.value / 100))
   --up-label: #{$text-secondary};
 
   position: relative;
+  display: inline-grid;
+  place-items: center;
   flex-shrink: 0;
+  line-height: 1;
 
   svg {
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
     transform: rotate(-90deg);
@@ -70,13 +80,21 @@ const dashOffset = computed(() => CIRCUMFERENCE * (1 - clamped.value / 100))
     position: absolute;
     top: 50%;
     left: 50%;
+    display: block;
+    width: max-content;
+    min-width: 0;
+    max-width: none;
     transform: translate(-50%, -50%);
     color: var(--up-label);
     font-family: $font-family-body;
-    font-size: $font-size-base;
+    font-size: 14px;
+    font-size: calc(var(--up-size) * 0.22);
     font-weight: $font-weight-semibold;
     font-variant-numeric: tabular-nums;
-    letter-spacing: -0.02em;
+    line-height: 1;
+    white-space: nowrap;
+    letter-spacing: -0.03em;
+    text-align: center;
   }
 }
 

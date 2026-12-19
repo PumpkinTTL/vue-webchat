@@ -33,7 +33,13 @@
     <Transition name="v2-reply-morph">
       <div v-if="videoPreview" class="v2-preview-strip">
         <div class="v2-preview-card">
-          <span class="v2-preview-icon tile--ochre">
+          <img
+            v-if="videoCoverPreview"
+            :src="videoCoverPreview"
+            alt="视频封面预览"
+            class="v2-preview-thumb"
+          />
+          <span v-else class="v2-preview-icon tile--ochre">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="14" height="14" rx="2.5" /><path d="m16 10 6-3v10l-6-3z" /></svg>
           </span>
           <div class="v2-preview-info">
@@ -279,7 +285,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { formatDuration, getVideoDuration, validateVideoFile } from '@/utils/video'
+import { formatDuration, getVideoMetadata, validateVideoFile } from '@/utils/video'
 import { getAudioDuration, validateAudioFile } from '@/utils/audio'
 import V2EmojiPicker from './V2EmojiPicker.vue'
 import { v2Toast } from '@/v2/composables/useV2Feedback'
@@ -346,6 +352,7 @@ let keyboardRecording = false
 const imagePreview = ref('')
 const selectedImageFile = ref<File | null>(null)
 const videoPreview = ref('')
+const videoCoverPreview = ref('')
 const selectedVideoFile = ref<File | null>(null)
 const videoDuration = ref(0)
 const audioPreview = ref('')
@@ -510,9 +517,21 @@ const applyImageFile = (file: File) => {
 const applyVideoFile = (file: File) => {
   const v = validateVideoFile(file)
   if (!v.valid) { v2Toast.error(v.error || '视频文件无效'); return }
+  if (videoPreview.value) URL.revokeObjectURL(videoPreview.value)
+  if (videoCoverPreview.value) URL.revokeObjectURL(videoCoverPreview.value)
   selectedVideoFile.value = file
   videoPreview.value = URL.createObjectURL(file)
-  getVideoDuration(file).then(d => { videoDuration.value = d }).catch(() => { videoDuration.value = 0 })
+  videoCoverPreview.value = ''
+  videoDuration.value = 0
+  getVideoMetadata(file).then(metadata => {
+    if (selectedVideoFile.value !== file) return
+    videoDuration.value = Math.floor(metadata.duration)
+    if (metadata.thumbnail) {
+      videoCoverPreview.value = URL.createObjectURL(metadata.thumbnail)
+    }
+  }).catch(() => {
+    if (selectedVideoFile.value === file) videoDuration.value = 0
+  })
 }
 
 const applyAudioFile = (file: File) => {
@@ -523,10 +542,18 @@ const applyAudioFile = (file: File) => {
   getAudioDuration(file).then(d => { audioDuration.value = d }).catch(() => { audioDuration.value = 0 })
 }
 
-const clearImagePreview = () => { imagePreview.value = ''; selectedImageFile.value = null }
+const clearImagePreview = () => {
+  if (imagePreview.value.startsWith('blob:')) URL.revokeObjectURL(imagePreview.value)
+  imagePreview.value = ''
+  selectedImageFile.value = null
+}
 const clearVideoPreview = () => {
   if (videoPreview.value) URL.revokeObjectURL(videoPreview.value)
-  videoPreview.value = ''; selectedVideoFile.value = null; videoDuration.value = 0
+  if (videoCoverPreview.value) URL.revokeObjectURL(videoCoverPreview.value)
+  videoPreview.value = ''
+  videoCoverPreview.value = ''
+  selectedVideoFile.value = null
+  videoDuration.value = 0
 }
 const clearAudioPreview = () => {
   if (audioPreview.value) URL.revokeObjectURL(audioPreview.value)
@@ -637,6 +664,9 @@ watch(showAttachMenu, open => {
 
 onBeforeUnmount(() => {
   cancelRecording()
+  clearImagePreview()
+  clearVideoPreview()
+  clearAudioPreview()
   document.removeEventListener('pointerdown', handleAttachOutside, true)
   window.removeEventListener('keydown', handleAttachEsc)
 })

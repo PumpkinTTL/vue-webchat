@@ -1112,7 +1112,8 @@ const handleFileAction = () => {
 }
 
 .v2-video-uploading {
-  width: 220px;
+  width: min(220px, calc(100vw - 100px));
+  min-width: 156px;
   height: 140px;
   display: flex;
   flex-direction: column;
@@ -1120,7 +1121,13 @@ const handleFileAction = () => {
   justify-content: center;
   gap: 8px;
   font-size: 12px;
+  line-height: 1.2;
   color: var(--v2-bubble-me-ink);
+
+  span {
+    max-width: 100%;
+    white-space: nowrap;
+  }
 }
 
 .v2-video-thumb {

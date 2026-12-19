@@ -2498,29 +2498,17 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
       })
     }
   
-    // 模拟上传进度（视频上传较慢）
-    const progressInterval = setInterval(() => {
-      if (uploadProgress.value[tempId] < 40) {
-        // 0-40%: 较慢增长，每次增加2-5%
-        uploadProgress.value[tempId] += Math.random() * 3 + 2
-        if (uploadProgress.value[tempId] > 40) {
-          uploadProgress.value[tempId] = 40
-        }
-      } else if (uploadProgress.value[tempId] < 70) {
-        // 40-70%: 非常慢的增长，每次增加0.3-1%
-        uploadProgress.value[tempId] += Math.random() * 0.7 + 0.3
-        if (uploadProgress.value[tempId] > 70) {
-          uploadProgress.value[tempId] = 70
-        }
-      }
-    }, 300)
-  
     try {
-      // 上传视频
-      const result = await sendVideoMessage(currentRoom.value.id, file)
-  
-      // 清除进度模拟
-      clearInterval(progressInterval)
+      // 小视频单请求上传，大视频由 API 层自动切为 16MB 分块并汇报真实进度。
+      const result = await sendVideoMessage(currentRoom.value.id, file, {
+        onProgress: (progress) => {
+          if (uploadProgress.value[tempId] === undefined) return
+          uploadProgress.value[tempId] = Math.max(
+            uploadProgress.value[tempId],
+            Math.min(99, progress)
+          )
+        }
+      })
       uploadProgress.value[tempId] = 100
   
   
@@ -2598,7 +2586,6 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
         }, 300)
       } else {
         // 发送失败，更新临时消息状态
-        clearInterval(progressInterval)
         delete uploadProgress.value[tempId]
         const msg = chatStore.messages.find(m => m.id === tempId)
         if (msg) {
@@ -2608,7 +2595,6 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
       }
     } catch (error: any) {
       // 发送失败，更新临时消息状态
-      clearInterval(progressInterval)
       delete uploadProgress.value[tempId]
       const msg = chatStore.messages.find(m => m.id === tempId)
       if (msg) {
@@ -2619,7 +2605,7 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
       let errorMsg = '视频发送失败'
       if (error.message) {
         if (error.message.includes('timeout')) {
-          errorMsg = '视频上传超时，请检查网络连接或尝试压缩视频'
+          errorMsg = '视频上传超时，请检查网络连接后点击重发'
         } else if (error.message.includes('Network Error')) {
           errorMsg = '网络连接失败，请检查网络'
         } else {

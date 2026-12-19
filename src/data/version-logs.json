@@ -1,9 +1,20 @@
 {
   "versions": [
     {
+      "version": "2.3.3",
+      "date": "2026-12-19",
+      "isCurrent": true,
+      "features": {
+        "优化": [
+          "<strong>大视频上传</strong> - 100MB 以上视频自动分块上传，分块失败可单独重试，避免单请求超限和长传超时",
+          "<strong>视频封面与进度</strong> - 本地自动截取首帧封面，上传进度改为真实进度，修复百分比换行挤压"
+        ]
+      }
+    },
+    {
       "version": "2.3.2",
       "date": "2026-12-18",
-      "isCurrent": true,
+      "isCurrent": false,
       "features": {
         "新增": [
           "<strong>全新视觉与主题配色</strong> - 焕新更柔和清爽的聊天界面，支持抹茶绿、暖陶橙与暖炭墨主题色调，以及浅色 / 深色模式切换",
