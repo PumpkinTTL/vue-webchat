@@ -1,4 +1,5 @@
 import { computed, ref, shallowRef } from 'vue'
+import { selectedCallIcePair } from '@/utils/callIce'
 
 const CHANNEL_LABEL = 'screen-share-v2'
 const GRANT_TIMEOUT_MS = 6000
@@ -28,18 +29,32 @@ interface ScreenOutboundStats {
   frameHeight?: number
   bytesSent?: number
   qualityLimitationReason?: string
+  transportId?: string
+  remoteId?: string
 }
 
-const QUALITY_PRESETS: Record<ScreenQuality, { width?: number; height?: number; bitrate: number }> = {
-  '720p': { width: 1280, height: 720, bitrate: 3_000_000 },
-  '1080p': { width: 1920, height: 1080, bitrate: 6_000_000 },
-  source: { bitrate: 10_000_000 },
+const QUALITY_PRESETS: Record<ScreenQuality, { width?: number; height?: number }> = {
+  '720p': { width: 1280, height: 720 },
+  '1080p': { width: 1920, height: 1080 },
+  source: {},
 }
-const MIN_ADAPTIVE_BITRATE = 550_000
-const ADAPTIVE_MAX_FACTOR: Record<ScreenQuality, number> = {
-  '720p': 2,
-  '1080p': 3,
-  source: 3,
+
+const SCREEN_BITRATE_CAPS: Record<ScreenQuality, Record<ScreenFrameRate, number>> = {
+  '720p': { 15: 2_000_000, 30: 3_000_000, 60: 5_000_000 },
+  '1080p': { 15: 3_500_000, 30: 6_000_000, 60: 10_000_000 },
+  source: { 15: 5_000_000, 30: 9_000_000, 60: 16_000_000 },
+}
+
+function encodingProfiles(quality: ScreenQuality, fps: ScreenFrameRate) {
+  const caps = SCREEN_BITRATE_CAPS[quality]
+  const normalFps = fps === 60 ? 30 : fps
+  const profiles = [{ fps: Number(fps), bitrate: caps[fps], shortEdge: 0 }]
+  if (fps === 60) profiles.push({ fps: 30, bitrate: caps[30], shortEdge: 0 })
+  if (quality !== '720p') {
+    profiles.push({ fps: normalFps, bitrate: SCREEN_BITRATE_CAPS['720p'][normalFps], shortEdge: 720 })
+  }
+  profiles.push({ fps: Math.min(normalFps, 24), bitrate: 1_600_000, shortEdge: 540 })
+  return profiles
 }
 
 function loadPreference<T extends string | number | boolean>(key: string, fallback: T, allowed: readonly T[]): T {
@@ -55,6 +70,17 @@ function loadPreference<T extends string | number | boolean>(key: string, fallba
   }
 }
 
+function loadVolumePreference(key: string, fallback: number): number {
+  try {
+    const stored = localStorage.getItem(key)
+    if (stored === null || stored.trim() === '') return fallback
+    const value = Number(stored)
+    return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback
+  } catch {
+    return fallback
+  }
+}
+
 export function useCallScreenShare() {
   const supported = computed(() => window.isSecureContext && typeof navigator.mediaDevices?.getDisplayMedia === 'function')
   const ready = ref(false)
@@ -63,6 +89,7 @@ export function useCallScreenShare() {
   const remoteAudioStream = shallowRef<MediaStream | null>(null)
   const remoteHasAudio = ref(false)
   const remoteAudioMuted = ref(false)
+  const remoteAudioVolume = ref(loadVolumePreference('call_screen_share_volume', 1))
   const includeAudio = ref(loadPreference('call_screen_share_audio', true, [true, false]))
   const quality = ref(loadPreference<ScreenQuality>('call_screen_share_quality', '1080p', ['720p', '1080p', 'source']))
   const frameRate = ref(loadPreference<ScreenFrameRate>('call_screen_share_fps', 30, [15, 30, 60]))
@@ -83,9 +110,11 @@ export function useCallScreenShare() {
   let measuredFrameRate = 0
   let measuredBitrate = 0
   let hasMeasuredRate = false
-  let adaptiveDownscale = 1
-  let adaptiveBitrate = QUALITY_PRESETS[quality.value].bitrate
+  let adaptiveLevel = 0
+  let congestionSamples = 0
   let healthySamples = 0
+  let statsVersion = 0
+  let senderParameterTask = Promise.resolve(true)
   let announcedShareId: number | null = null
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -103,9 +132,16 @@ export function useCallScreenShare() {
     try { localStorage.setItem(key, String(value)) } catch {}
   }
 
+  function setRemoteAudioVolume(value: number) {
+    const safe = Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 1
+    remoteAudioVolume.value = safe
+    rememberPreference('call_screen_share_volume', safe)
+  }
+
   function resetAdaptiveEncoding() {
-    adaptiveDownscale = 1
-    adaptiveBitrate = QUALITY_PRESETS[quality.value].bitrate
+    statsVersion++
+    adaptiveLevel = 0
+    congestionSamples = 0
     healthySamples = 0
     statsSample = null
     measuredFrameRate = 0
@@ -186,55 +222,67 @@ export function useCallScreenShare() {
 
   function applyVideoHint(track: MediaStreamTrack) {
     if (!('contentHint' in track)) return
-    // 30/60 FPS 明确以流畅为目标；弱网通过降分辨率和码率保帧率。
-    track.contentHint = frameRate.value >= 30 ? 'motion' : 'detail'
+    track.contentHint = frameRate.value === 60 ? 'motion' : 'detail'
   }
 
-  async function applySenderParameters() {
+  function applySenderParameters() {
     const sender = videoTransceiver?.sender
-    if (!sender) return false
-    try {
-      const parameters = sender.getParameters()
-      if (!parameters.encodings?.length) return false
-      const presetBitrate = QUALITY_PRESETS[quality.value].bitrate
-      const maxBitrate = Math.max(MIN_ADAPTIVE_BITRATE, Math.min(presetBitrate, adaptiveBitrate))
-      for (const encoding of parameters.encodings) {
-        encoding.maxBitrate = maxBitrate
-        encoding.maxFramerate = frameRate.value
-        encoding.scaleResolutionDownBy = Math.max(1, adaptiveDownscale)
-      }
-      const adjustable = parameters as RTCRtpSendParameters & { degradationPreference?: string }
-      adjustable.degradationPreference = 'maintain-framerate'
+    if (!sender) return Promise.resolve(false)
+    senderParameterTask = senderParameterTask.then(async () => {
+      if (sender !== videoTransceiver?.sender || !sender.track) return false
       try {
-        await sender.setParameters(parameters)
-        return true
+        const { fps, bitrate, shortEdge } = encodingProfiles(quality.value, frameRate.value)[adaptiveLevel]!
+        const { width, height } = sender.track.getSettings()
+        const scale = shortEdge && width && height ? Math.max(1, Math.min(width, height) / shortEdge) : 1
+        const parameters = sender.getParameters()
+        if (!parameters.encodings?.length) return false
+        for (const encoding of parameters.encodings) {
+          encoding.maxBitrate = bitrate
+          encoding.maxFramerate = fps
+          encoding.scaleResolutionDownBy = scale
+        }
+        const adjustable = parameters as RTCRtpSendParameters & { degradationPreference?: string }
+        adjustable.degradationPreference = 'maintain-resolution'
+        try {
+          await sender.setParameters(parameters)
+          return true
+        } catch {
+          // 某些浏览器拒绝方向偏好，重读发送参数再更新编码设置。
+          const retry = sender.getParameters()
+          if (!retry.encodings?.length || sender !== videoTransceiver?.sender) return false
+          for (const encoding of retry.encodings) {
+            encoding.maxBitrate = bitrate
+            encoding.maxFramerate = fps
+            encoding.scaleResolutionDownBy = scale
+          }
+          await sender.setParameters(retry)
+          return true
+        }
       } catch {
-        // 部分 Safari 版本只支持编码参数，不接受旧版 degradationPreference。
-        delete adjustable.degradationPreference
-        await sender.setParameters(parameters)
-        return true
+        return false
       }
-    } catch {
-      return false
-    }
+    })
+    return senderParameterTask
   }
 
   async function applyActiveSettings() {
     const video = attempt?.stream?.getVideoTracks()[0]
     if (!video || video.readyState !== 'live') return
+    const version = statsVersion
     error.value = ''
     try {
       const unsupported: string[] = []
       applyVideoHint(video)
       if (!(await video.applyConstraints(videoConstraints()).then(() => true).catch(() => false))) unsupported.push('采集参数')
+      if (version !== statsVersion || attempt?.stream?.getVideoTracks()[0] !== video) return
       if (!(await applySenderParameters())) unsupported.push('编码参数')
+      if (version !== statsVersion) return
       updateActualSettings()
-      void sampleOutboundStats()
       if (unsupported.length) {
         error.value = '浏览器未接受部分设置，已继续以实际可用画质共享'
       }
     } catch {
-      error.value = '画质调整失败，当前共享继续播放'
+      if (version === statsVersion) error.value = '画质调整失败，当前共享继续播放'
     }
   }
 
@@ -247,7 +295,7 @@ export function useCallScreenShare() {
       ? `${Math.round(fps)} FPS`
       : hasMeasuredRate ? '0 FPS' : `目标 ${frameRate.value} FPS`
     const bitrateLabel = measuredBitrate > 0 ? ` · ${(measuredBitrate / 1_000_000).toFixed(1)} Mbps` : ''
-    const adaptiveLabel = adaptiveDownscale > 1.05 ? ' · 自适应' : ''
+    const adaptiveLabel = adaptiveLevel > 0 ? ' · 自动画质' : ''
     actualSettings.value = width && height
       ? `${width}×${height} · ${fpsLabel}${bitrateLabel}${adaptiveLabel}`
       : `${fpsLabel}${bitrateLabel}${adaptiveLabel}`
@@ -255,18 +303,19 @@ export function useCallScreenShare() {
 
   async function sampleOutboundStats() {
     const sender = videoTransceiver?.sender
+    const version = statsVersion
     if (!sender || phase.value !== 'sharing') return
     try {
-      const senderReport = await sender.getStats()
-      const peerReport = peerConnection ? await peerConnection.getStats().catch(() => null) : null
-      const senderStats = [...senderReport.values()]
-      const peerStats = peerReport ? [...peerReport.values()] : []
-      // 连接级报告中的 selected candidate-pair 才是当前出口带宽依据，优先于 sender 的缓存统计。
-      const allStats = [...peerStats, ...senderStats]
-      const outbound = senderStats.find((item) => {
+      const report = await sender.getStats()
+      const outbound = [...report.values()].find((item) => {
         const stats = item as ScreenOutboundStats & { type?: string; kind?: string; mediaType?: string }
         return stats.type === 'outbound-rtp' && (stats.kind === 'video' || stats.mediaType === 'video')
-      }) as (ScreenOutboundStats & { kind?: string; mediaType?: string }) | undefined
+      }) as ScreenOutboundStats | undefined
+      let icePair = selectedCallIcePair(report, outbound?.transportId)
+      if (!icePair && peerConnection) {
+        icePair = selectedCallIcePair(await peerConnection.getStats(), outbound?.transportId)
+      }
+      if (version !== statsVersion || sender !== videoTransceiver?.sender) return
       if (!outbound) return
 
       const timestamp = Number(outbound.timestamp) || performance.now()
@@ -284,83 +333,45 @@ export function useCallScreenShare() {
       }
       statsSample = { timestamp, framesEncoded, bytesSent }
 
-      const remoteInbound = allStats.find((item) => {
-        const stats = item as { type?: string; kind?: string; mediaType?: string }
-        return stats.type === 'remote-inbound-rtp'
-          && (stats.kind === 'video' || stats.mediaType === 'video')
-      }) as { fractionLost?: number; roundTripTime?: number } | undefined
-      const pairs = allStats.filter((item) => (item as { type?: string }).type === 'candidate-pair')
-        .map((item) => item as {
-          selected?: boolean
-          nominated?: boolean
-          state?: string
-          availableOutgoingBitrate?: number
-          remoteCandidateId?: string
-        })
-      const selectedPair = pairs.find((pair) => pair.selected && pair.state === 'succeeded')
-        || pairs.find((pair) => pair.nominated && pair.state === 'succeeded')
-        || pairs.find((pair) => pair.state === 'succeeded')
-        || pairs[0]
-      const availableBitrate = Number(selectedPair?.availableOutgoingBitrate) || 0
+      const remoteInbound = outbound.remoteId ? report.get(outbound.remoteId) : undefined
       const fractionLost = Math.max(0, Number(remoteInbound?.fractionLost) || 0)
-      if (adaptEncoding(availableBitrate, fractionLost)) {
+      if (adaptEncoding(outbound.qualityLimitationReason, fractionLost, icePair?.availableOutgoingBitrate)) {
         await applySenderParameters()
       }
-      updateActualSettings(outbound)
+      if (version === statsVersion) updateActualSettings(outbound)
     } catch {
-      updateActualSettings()
+      if (version === statsVersion) updateActualSettings()
     }
   }
 
-  function adaptEncoding(availableBitrate: number, fractionLost: number): boolean {
-    const preset = QUALITY_PRESETS[quality.value]
-    const maxFactor = ADAPTIVE_MAX_FACTOR[quality.value]
-    const targetFrameRate = frameRate.value
-    const lowFrameRate = hasMeasuredRate && measuredFrameRate < targetFrameRate * 0.72
-    const constrained = lowFrameRate || fractionLost >= 0.08
-    let targetFactor = adaptiveDownscale
-    let targetBitrate = adaptiveBitrate
-
-    const feasibleBudget = Number.isFinite(availableBitrate) && availableBitrate > 0
-      ? Math.max(350_000, Math.min(preset.bitrate, availableBitrate * 0.82 - 160_000))
-      : 0
-    const budgetFactor = feasibleBudget > 0
-      ? Math.max(1, Math.min(maxFactor, 1 / Math.sqrt(Math.max(0.12, feasibleBudget / preset.bitrate))))
-      : 1
-
-    if (constrained) {
-      healthySamples = 0
-      // 先削减码率并逐级降低发送分辨率，明确保持用户选择的帧率。
-      const step = lowFrameRate && hasMeasuredRate && measuredFrameRate < targetFrameRate * 0.5 ? 0.35 : 0.18
-      const stepFactor = Math.min(maxFactor, adaptiveDownscale + step)
-      targetFactor = Math.min(maxFactor, Math.max(stepFactor, budgetFactor))
-      targetBitrate = feasibleBudget > 0
-        ? feasibleBudget
-        : Math.max(MIN_ADAPTIVE_BITRATE, preset.bitrate / (targetFactor * targetFactor))
-    } else {
-      const healthyFrameRate = hasMeasuredRate && measuredFrameRate >= targetFrameRate * 0.86
-      if (healthyFrameRate && fractionLost < 0.02) healthySamples++
-      else healthySamples = 0
-      if (healthySamples >= 5 && adaptiveDownscale > 1) {
-        const candidate = Math.max(1, adaptiveDownscale - 0.15)
-        targetFactor = Math.max(candidate, budgetFactor)
-        targetBitrate = feasibleBudget > 0
-          ? feasibleBudget
-          : Math.min(preset.bitrate, preset.bitrate / (targetFactor * targetFactor))
-        healthySamples = 0
-      }
+  function adaptEncoding(reason: string | undefined, fractionLost: number, available: number | undefined): boolean {
+    const profiles = encodingProfiles(quality.value, frameRate.value)
+    const current = profiles[adaptiveLevel]!
+    const nextHigher = profiles[adaptiveLevel - 1]
+    const lowFrameRate = hasMeasuredRate && measuredFrameRate < current.fps * 0.7
+    const constrained = reason === 'bandwidth' && (lowFrameRate || (available != null && available < current.bitrate * 0.55))
+    const congested = constrained || fractionLost >= 0.08 || (reason === 'cpu' && lowFrameRate)
+    congestionSamples = congested ? congestionSamples + 1 : 0
+    if (congestionSamples >= 3 && adaptiveLevel < profiles.length - 1) {
+      adaptiveLevel++
+      congestionSamples = healthySamples = 0
+      return true
     }
 
-    targetBitrate = Math.max(MIN_ADAPTIVE_BITRATE, Math.min(preset.bitrate, targetBitrate))
-    const changed = Math.abs(targetFactor - adaptiveDownscale) > 0.04
-      || Math.abs(targetBitrate - adaptiveBitrate) > preset.bitrate * 0.08
-    if (!changed) return false
-    adaptiveDownscale = targetFactor
-    adaptiveBitrate = targetBitrate
+    const hasHeadroom = available != null && nextHigher && available >= nextHigher.bitrate * 0.75
+    const canProbe = reason !== 'bandwidth' && (available == null || available >= current.bitrate * 0.85)
+    const recovering = nextHigher && !congested && reason !== 'cpu' && fractionLost < 0.03
+      && (hasHeadroom || canProbe)
+    healthySamples = recovering ? healthySamples + 1 : 0
+    if (healthySamples < (hasHeadroom ? 8 : 16)) return false
+
+    adaptiveLevel--
+    congestionSamples = healthySamples = 0
     return true
   }
 
   function stopStatsMonitor() {
+    statsVersion++
     if (statsTimer) {
       clearTimeout(statsTimer)
       statsTimer = null
@@ -369,15 +380,20 @@ export function useCallScreenShare() {
     measuredFrameRate = 0
     measuredBitrate = 0
     hasMeasuredRate = false
+    congestionSamples = 0
     healthySamples = 0
   }
 
   function startStatsMonitor() {
     stopStatsMonitor()
+    const current = attempt
+    const sender = videoTransceiver?.sender
     const tick = async () => {
-      if (phase.value !== 'sharing') return
+      if (phase.value !== 'sharing' || attempt !== current || videoTransceiver?.sender !== sender) return
       await sampleOutboundStats()
-      if (phase.value === 'sharing') statsTimer = setTimeout(tick, 1000)
+      if (phase.value === 'sharing' && attempt === current && videoTransceiver?.sender === sender) {
+        statsTimer = setTimeout(tick, 1000)
+      }
     }
     statsTimer = setTimeout(tick, 600)
   }
@@ -429,6 +445,8 @@ export function useCallScreenShare() {
     const audioSender = audioTransceiver?.sender
     if (!videoSender) return
     await videoSender.replaceTrack(video ?? null).catch(() => {})
+    if (attempt !== current || videoTransceiver?.sender !== videoSender) return
+    await applySenderParameters()
     if (attempt !== current || videoTransceiver?.sender !== videoSender) return
     const sendAudio = includeAudio.value ? audio ?? null : null
     if (audioSender) await audioSender.replaceTrack(sendAudio).catch(() => {})
@@ -661,10 +679,10 @@ export function useCallScreenShare() {
   }
 
   return {
-    supported, ready, phase, remoteStream, remoteAudioStream, remoteHasAudio, remoteAudioMuted,
+    supported, ready, phase, remoteStream, remoteAudioStream, remoteHasAudio, remoteAudioMuted, remoteAudioVolume,
     includeAudio, quality, frameRate, actualSettings, localHasAudio, error,
     start, stop, reset, resetForReconnect, restoreTracks,
-    setIncludeAudio, setQuality, setFrameRate, toggleRemoteAudio,
+    setIncludeAudio, setQuality, setFrameRate, setRemoteAudioVolume, toggleRemoteAudio,
     addToOffer, acceptOffer, bindChannel, completeNegotiation, handleTrack,
     getMids: () => ({ video: videoTransceiver?.mid ?? undefined, audio: audioTransceiver?.mid ?? undefined }),
   }

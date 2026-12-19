@@ -3,6 +3,7 @@ import { computed, ref, watch, onUnmounted, onMounted } from 'vue'
 import { useVoiceCallStore } from '@/store/voiceCall'
 import type { CaptureProcessingKey, CaptureProcessingMode, SidetoneTone } from '@/store/voiceCall'
 import type { ScreenFrameRate, ScreenQuality } from '@/composables/useCallScreenShare'
+import { useCallScreenFullscreen } from '@/composables/useCallScreenFullscreen'
 
 defineProps<{ ui?: 'v1' | 'v2' }>()
 
@@ -11,7 +12,6 @@ const call = useVoiceCallStore()
 onMounted(() => {
   call.bindEvents()
   document.addEventListener('visibilitychange', recoverSharedScreen)
-  document.addEventListener('fullscreenchange', syncFullscreenState)
   window.addEventListener('pageshow', recoverSharedScreen)
 })
 
@@ -62,7 +62,6 @@ watch(
 onUnmounted(() => {
   if (ticker) clearInterval(ticker)
   document.removeEventListener('visibilitychange', recoverSharedScreen)
-  document.removeEventListener('fullscreenchange', syncFullscreenState)
   window.removeEventListener('pageshow', recoverSharedScreen)
 })
 
@@ -104,13 +103,13 @@ const inSessionControls = computed(() => call.state === 'active' || call.state =
 const canMinimize = computed(() => call.isBusy && call.state !== 'ringing')
 const screenVideo = ref<HTMLVideoElement | null>(null)
 const screenStage = ref<HTMLElement | null>(null)
+const screenContent = ref<HTMLElement | null>(null)
 const screenAudioElement = ref<HTMLAudioElement | null>(null)
 const screenWaiting = ref(true)
 const screenPlayBlocked = ref(false)
 const screenAudioBlocked = ref(false)
-const screenExpanded = ref(false)
-const screenLandscape = ref(false)
-const nativeFullscreen = ref(false)
+const { screenExpanded, screenLandscape, screenFill, closeScreenFullscreen, toggleScreenFullscreen, toggleLandscape }
+  = useCallScreenFullscreen(screenStage)
 const screenDimensions = ref('')
 const showShareSettings = ref(false)
 const screenSharing = computed(() => call.screenSharePhase === 'sharing')
@@ -177,7 +176,8 @@ async function playSharedAudio() {
 
 watch([screenAudioElement, () => call.remoteScreenAudioStream], ([audio, stream], _, onCleanup) => {
   if (!audio) return
-  audio.muted = call.remoteScreenAudioMuted
+  audio.muted = call.remoteScreenAudioMuted || call.remoteScreenWebAudioActive || call.remoteScreenAudioVolume === 0
+  audio.volume = Math.max(0, Math.min(1, call.remoteScreenAudioVolume))
   audio.srcObject = stream
   screenAudioBlocked.value = false
   if (stream) void playSharedAudio()
@@ -186,14 +186,24 @@ watch([screenAudioElement, () => call.remoteScreenAudioStream], ([audio, stream]
   })
 }, { flush: 'post' })
 
-watch(() => call.remoteScreenAudioMuted, muted => {
-  if (screenAudioElement.value) screenAudioElement.value.muted = muted
-  if (!muted) void playSharedAudio()
-})
+watch(
+  [
+    () => call.remoteScreenAudioMuted,
+    () => call.remoteScreenWebAudioActive,
+    () => call.remoteScreenAudioVolume,
+  ],
+  ([muted, webAudioActive, volume]) => {
+    const audio = screenAudioElement.value
+    if (!audio) return
+    audio.muted = muted || webAudioActive || volume === 0
+    audio.volume = Math.max(0, Math.min(1, volume))
+    if (webAudioActive) screenAudioBlocked.value = false
+    if (!muted && audio.srcObject) void playSharedAudio()
+  },
+)
 
 watch(() => call.remoteScreenStream, stream => {
-  screenExpanded.value = false
-  screenLandscape.value = false
+  closeScreenFullscreen()
   showShareSettings.value = false
   if (stream) expand()
 })
@@ -202,51 +212,6 @@ function recoverSharedScreen() {
   if (document.visibilityState !== 'visible') return
   void playSharedScreen()
   void playSharedAudio()
-}
-
-function syncFullscreenState() {
-  nativeFullscreen.value = !!document.fullscreenElement
-  if (!nativeFullscreen.value) screenLandscape.value = false
-}
-
-async function toggleScreenFullscreen() {
-  try {
-    if (document.fullscreenElement) {
-      await document.exitFullscreen()
-      screenExpanded.value = false
-      return
-    }
-    const video = screenVideo.value as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null
-    if (video?.webkitEnterFullscreen) {
-      video.webkitEnterFullscreen()
-      return
-    }
-    const stage = screenStage.value
-    if (stage?.requestFullscreen) {
-      await stage.requestFullscreen()
-      screenExpanded.value = false
-      nativeFullscreen.value = true
-      return
-    }
-    screenExpanded.value = !screenExpanded.value
-  } catch {
-    screenExpanded.value = !screenExpanded.value
-  }
-}
-
-async function toggleLandscape() {
-  screenLandscape.value = !screenLandscape.value
-  if (screenLandscape.value && !document.fullscreenElement && !screenExpanded.value) {
-    screenExpanded.value = true
-  }
-  const orientation = window.screen.orientation as (ScreenOrientation & {
-    lock?: (orientation: 'landscape') => Promise<void>
-    unlock?: () => void
-  }) | undefined
-  try {
-    if (screenLandscape.value && orientation?.lock) await orientation.lock('landscape')
-    else if (!screenLandscape.value && orientation?.unlock) orientation.unlock()
-  } catch { /* 不支持锁定方向的浏览器使用内置旋转布局。 */ }
 }
 
 async function startScreenShare() {
@@ -329,10 +294,12 @@ function expand() {
         <main class="vc-full__body" :class="{ 'vc-full__body--screen': call.remoteScreenStream }">
           <section v-if="call.remoteScreenStream" ref="screenStage" class="vc-screen"
             :class="{
-              'vc-screen--expanded': screenExpanded || nativeFullscreen,
+              'vc-screen--expanded': screenExpanded,
               'vc-screen--landscape': screenLandscape,
+              'vc-screen--filling': screenExpanded && screenFill,
             }"
-            aria-label="对方共享的屏幕" @keydown.esc="screenExpanded = false">
+            aria-label="对方共享的屏幕" @keydown.esc="closeScreenFullscreen">
+            <div ref="screenContent" class="vc-screen__content">
             <video ref="screenVideo" autoplay playsinline muted aria-label="共享画面"
               @playing="screenWaiting = false" @waiting="screenWaiting = true"
               @loadedmetadata="updateScreenDimensions" @resize="updateScreenDimensions" />
@@ -347,6 +314,10 @@ function expand() {
               <span v-if="call.remoteScreenHasAudio">{{ call.remoteScreenAudioMuted ? '声音已关闭' : '包含声音' }}</span>
             </div>
             <div class="vc-screen__actions">
+              <button type="button" class="vc-screen__action"
+                @click="showSoundSettings = true; showShareSettings = false">
+                音量
+              </button>
               <button v-if="call.remoteScreenHasAudio" type="button" class="vc-screen__action"
                 :aria-pressed="call.remoteScreenAudioMuted" @click="call.toggleRemoteScreenAudio()">
                 {{ call.remoteScreenAudioMuted ? '打开共享声音' : '关闭共享声音' }}
@@ -359,10 +330,14 @@ function expand() {
                 :aria-pressed="screenLandscape" @click="toggleLandscape">
                 {{ screenLandscape ? '退出横屏' : '横屏查看' }}
               </button>
-              <button type="button" class="vc-screen__action"
-                :aria-pressed="screenExpanded || nativeFullscreen" @click="toggleScreenFullscreen">
-                {{ screenExpanded || nativeFullscreen ? '退出全屏' : '全屏查看' }}
+              <button v-if="screenExpanded" type="button" class="vc-screen__action" @click="screenFill = !screenFill">
+                {{ screenFill ? '完整画面' : '铺满' }}
               </button>
+              <button type="button" class="vc-screen__action"
+                :aria-pressed="screenExpanded" @click="toggleScreenFullscreen">
+                {{ screenExpanded ? '退出全屏' : '全屏查看' }}
+              </button>
+            </div>
             </div>
           </section>
 
@@ -435,7 +410,7 @@ function expand() {
             <input
               class="vc-gain__slider"
               type="range"
-              min="0.5"
+              min="0"
               max="5"
               step="0.1"
               aria-label="对方声音增益"
@@ -592,7 +567,7 @@ function expand() {
                 <label class="vc-settings__row">
                   <span class="vc-settings__label">
                     <span>帧率</span>
-                    <small>视频越高越流畅，弱网会自动降级</small>
+                    <small>网络变差时会调整帧率和清晰度，稳定后自动回升</small>
                   </span>
                   <select :value="call.screenShareFrameRate" aria-label="共享帧率" @change="changeScreenFrameRate">
                     <option :value="15">15 FPS · 省流量</option>
@@ -622,6 +597,7 @@ function expand() {
           </div>
         </Transition>
 
+        <Teleport :to="screenContent || 'body'" :disabled="!screenExpanded || !screenContent">
         <Transition name="vc-sheet">
           <div
             v-if="call.state === 'active' && showSoundSettings"
@@ -657,6 +633,34 @@ function expand() {
                       {{ device.label }}
                     </option>
                   </select>
+                </label>
+                <label v-if="call.remoteScreenStream" class="vc-settings__row">
+                  <span class="vc-settings__label">
+                    <span>通话声音</span>
+                    <small>与共享电脑声音独立调节</small>
+                  </span>
+                  <input
+                    type="range" min="0" max="5" step="0.05"
+                    aria-label="通话声音"
+                    :disabled="call.speakerMuted"
+                    :value="call.remoteGainValue"
+                    @input="call.setRemoteGain(Number(($event.target as HTMLInputElement).value))"
+                  />
+                  <output>{{ Math.round(call.remoteGainValue * 100) }}%</output>
+                </label>
+                <label v-if="call.remoteScreenHasAudio" class="vc-settings__row">
+                  <span class="vc-settings__label">
+                    <span>共享电脑声音</span>
+                    <small>{{ call.remoteScreenAudioMuted ? '已关闭' : '仅调整对方共享的电脑音频' }}</small>
+                  </span>
+                  <input
+                    type="range" min="0" max="1" step="0.05"
+                    aria-label="共享电脑声音音量"
+                    :disabled="call.remoteScreenAudioMuted"
+                    :value="call.remoteScreenAudioVolume"
+                    @input="call.setRemoteScreenAudioVolume(Number(($event.target as HTMLInputElement).value))"
+                  />
+                  <output>{{ Math.round(call.remoteScreenAudioVolume * 100) }}%</output>
                 </label>
                 <label v-for="control in captureControls" :key="control.key" class="vc-settings__row">
                   <span class="vc-settings__label">
@@ -712,6 +716,7 @@ function expand() {
             </section>
           </div>
         </Transition>
+        </Teleport>
       </div>
   </Teleport>
 </template>
@@ -998,24 +1003,21 @@ function expand() {
     position: fixed;
     z-index: 2;
     inset: 0;
+    width: 100%;
+    height: 100%;
     border-radius: 0;
   }
 
-  &--landscape video {
-    top: 50%;
-    left: 50%;
-    width: 100vh;
-    height: 100vw;
-    transform: translate(-50%, -50%) rotate(90deg);
-  }
+  &--filling video { object-fit: cover; }
 
-  @media (orientation: landscape) {
-    &--landscape video {
-      top: 0;
-      left: 0;
-      width: 100%;
-      height: 100%;
-      transform: none;
+  @media (orientation: portrait) {
+    &--expanded.vc-screen--landscape > .vc-screen__content {
+      inset: 50% auto auto 50%;
+      width: 100vh;
+      height: 100vw;
+      width: 100dvh;
+      height: 100dvw;
+      transform: translate(-50%, -50%) rotate(90deg);
     }
   }
 
@@ -1024,6 +1026,12 @@ function expand() {
     height: 100vh;
     border-radius: 0;
   }
+}
+
+.vc-screen__content {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
 }
 
 .vc-screen__hint {

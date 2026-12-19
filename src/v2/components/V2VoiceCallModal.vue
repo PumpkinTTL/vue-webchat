@@ -155,12 +155,14 @@
               ref="screenStage"
               class="v2vc-screen"
               :class="{
-                'is-expanded': screenExpanded || nativeFullscreen,
-                'is-landscape': screenLandscape
+                'is-expanded': screenExpanded,
+                'is-landscape': screenLandscape,
+                'is-filling': screenExpanded && screenFill,
               }"
               aria-label="对方共享的屏幕"
-              @keydown.esc="screenExpanded = false"
+              @keydown.esc="closeScreenFullscreen"
             >
+              <div ref="screenContent" class="v2vc-screen__content">
               <video
                 ref="screenVideo"
                 autoplay
@@ -187,6 +189,13 @@
 
               <div class="v2vc-screen__bar">
                 <button
+                  type="button"
+                  class="v2vc-screen__pill"
+                  @click="showSoundSettings = true; showShareSettings = false"
+                >
+                  音量
+                </button>
+                <button
                   v-if="call.remoteScreenHasAudio"
                   type="button"
                   class="v2vc-screen__pill"
@@ -206,14 +215,18 @@
                 <button type="button" class="v2vc-screen__pill" :aria-pressed="screenLandscape" @click="toggleLandscape">
                   {{ screenLandscape ? '退出横屏' : '横屏' }}
                 </button>
+                <button v-if="screenExpanded" type="button" class="v2vc-screen__pill" @click="screenFill = !screenFill">
+                  {{ screenFill ? '完整画面' : '铺满' }}
+                </button>
                 <button
                   type="button"
                   class="v2vc-screen__pill"
-                  :aria-pressed="screenExpanded || nativeFullscreen"
+                  :aria-pressed="screenExpanded"
                   @click="toggleScreenFullscreen"
                 >
-                  {{ screenExpanded || nativeFullscreen ? '退出全屏' : '全屏' }}
+                  {{ screenExpanded ? '退出全屏' : '全屏' }}
                 </button>
+              </div>
               </div>
             </section>
 
@@ -348,7 +361,7 @@
                   <input
                     class="v2vc-range"
                     type="range"
-                    min="0.5"
+                    min="0"
                     max="5"
                     step="0.1"
                     aria-label="对方声音增益"
@@ -545,7 +558,7 @@
                     <div class="v2vc-sheet-row is-col">
                       <div class="v2vc-sheet-row__text">
                         <span>帧率</span>
-                        <small>视频越高越流畅，弱网会自动降级</small>
+                        <small>网络变差时会调整帧率和清晰度，稳定后自动回升</small>
                       </div>
                       <div class="v2vc-seg">
                         <button
@@ -594,7 +607,8 @@
             </div>
           </Transition>
 
-          <!-- 声音设置底部抽屉（原生暖纸风，弹性开关 + 分段按钮） -->
+          <!-- 全屏时声音抽屉仍在共享舞台中。 -->
+          <Teleport :to="screenContent || 'body'" :disabled="!screenExpanded || !screenContent">
           <Transition name="v2vc-sheet-morph">
             <div v-if="isActive && showSoundSettings" class="v2vc-sheet-mask" @click.self="showSoundSettings = false">
               <section id="voice-sound-settings" class="v2vc-sheet" role="dialog" aria-modal="true" aria-label="声音设置">
@@ -632,6 +646,46 @@
                           <path d="m7 10 5 5 5-5" />
                         </svg>
                       </div>
+                    </div>
+
+                    <div v-if="call.remoteScreenStream" class="v2vc-sheet-row is-col">
+                      <div class="v2vc-sheet-row__inline">
+                        <span>通话声音</span>
+                        <output class="tabular">{{ Math.round(call.remoteGainValue * 100) }}%</output>
+                      </div>
+                      <input
+                        class="v2vc-range"
+                        type="range"
+                        min="0"
+                        max="5"
+                        step="0.05"
+                        aria-label="通话声音"
+                        :style="{ '--v2vc-pct': `${Math.min(100, Math.max(0, call.remoteGainValue / 5 * 100))}%` }"
+                        :value="call.remoteGainValue"
+                        :disabled="call.speakerMuted"
+                        @input="call.setRemoteGain(Number(($event.target as HTMLInputElement).value))"
+                      />
+                    </div>
+
+                    <div v-if="call.remoteScreenHasAudio" class="v2vc-sheet-row is-col">
+                      <div class="v2vc-sheet-row__inline">
+                        <span>共享电脑声音</span>
+                        <output class="tabular">
+                          {{ call.remoteScreenAudioMuted ? '已关闭' : `${Math.round(call.remoteScreenAudioVolume * 100)}%` }}
+                        </output>
+                      </div>
+                      <input
+                        class="v2vc-range"
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        aria-label="共享电脑声音音量"
+                        :style="{ '--v2vc-pct': `${Math.round(call.remoteScreenAudioVolume * 100)}%` }"
+                        :value="call.remoteScreenAudioVolume"
+                        :disabled="call.remoteScreenAudioMuted"
+                        @input="call.setRemoteScreenAudioVolume(Number(($event.target as HTMLInputElement).value))"
+                      />
                     </div>
 
                     <div v-for="control in captureControls" :key="control.key" class="v2vc-sheet-row is-col">
@@ -735,6 +789,7 @@
               </section>
             </div>
           </Transition>
+          </Teleport>
         </div>
       </div>
     </Transition>
@@ -746,6 +801,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useVoiceCallStore } from '@/store/voiceCall'
 import type { CaptureProcessingKey, CaptureProcessingMode, SidetoneTone } from '@/store/voiceCall'
 import type { ScreenFrameRate, ScreenQuality } from '@/composables/useCallScreenShare'
+import { useCallScreenFullscreen } from '@/composables/useCallScreenFullscreen'
 import { useV2Accent } from '@/v2/composables/useV2Accent'
 import V2Avatar from './base/V2Avatar.vue'
 
@@ -756,7 +812,6 @@ onMounted(() => {
   call.bindEvents()
   initMiniPosition()
   document.addEventListener('visibilitychange', recoverSharedScreen)
-  document.addEventListener('fullscreenchange', syncFullscreenState)
   window.addEventListener('pageshow', recoverSharedScreen)
   window.addEventListener('resize', handleWindowResize)
 })
@@ -1076,7 +1131,6 @@ onUnmounted(() => {
   if (ticker) clearInterval(ticker)
   if (endTimer) clearTimeout(endTimer)
   document.removeEventListener('visibilitychange', recoverSharedScreen)
-  document.removeEventListener('fullscreenchange', syncFullscreenState)
   window.removeEventListener('pageshow', recoverSharedScreen)
   window.removeEventListener('resize', handleWindowResize)
 })
@@ -1142,8 +1196,9 @@ const statusText = computed(() => {
 })
 
 const remoteGainPct = computed(() => {
-  const v = Math.max(0.5, Math.min(5, call.remoteGainValue || 1))
-  return Math.round(((v - 0.5) / 4.5) * 100)
+  const raw = Number(call.remoteGainValue)
+  const v = Number.isFinite(raw) ? Math.max(0, Math.min(5, raw)) : 1
+  return Math.round((v / 5) * 100)
 })
 
 const speakWashStyle = computed(() => {
@@ -1193,13 +1248,13 @@ const avatarUrl = computed(() => {
 // 屏幕共享视频与音频播放
 const screenVideo = ref<HTMLVideoElement | null>(null)
 const screenStage = ref<HTMLElement | null>(null)
+const screenContent = ref<HTMLElement | null>(null)
 const screenAudioElement = ref<HTMLAudioElement | null>(null)
 const screenWaiting = ref(true)
 const screenPlayBlocked = ref(false)
 const screenAudioBlocked = ref(false)
-const screenExpanded = ref(false)
-const screenLandscape = ref(false)
-const nativeFullscreen = ref(false)
+const { screenExpanded, screenLandscape, screenFill, closeScreenFullscreen, toggleScreenFullscreen, toggleLandscape }
+  = useCallScreenFullscreen(screenStage)
 const screenDimensions = ref('')
 const screenSharing = computed(() => call.screenSharePhase === 'sharing')
 const screenStarting = computed(() => call.screenSharePhase === 'choosing' || call.screenSharePhase === 'waiting')
@@ -1271,7 +1326,8 @@ watch(
   [screenAudioElement, () => call.remoteScreenAudioStream],
   ([audio, stream], _, onCleanup) => {
     if (!audio) return
-    audio.muted = call.remoteScreenAudioMuted
+    audio.muted = call.remoteScreenAudioMuted || call.remoteScreenWebAudioActive || call.remoteScreenAudioVolume === 0
+    audio.volume = Math.max(0, Math.min(1, call.remoteScreenAudioVolume))
     audio.srcObject = stream
     screenAudioBlocked.value = false
     if (stream) void playSharedAudio()
@@ -1282,14 +1338,24 @@ watch(
   { flush: 'post' }
 )
 
-watch(() => call.remoteScreenAudioMuted, muted => {
-  if (screenAudioElement.value) screenAudioElement.value.muted = muted
-  if (!muted) void playSharedAudio()
-})
+watch(
+  [
+    () => call.remoteScreenAudioMuted,
+    () => call.remoteScreenWebAudioActive,
+    () => call.remoteScreenAudioVolume,
+  ],
+  ([muted, webAudioActive, volume]) => {
+    const audio = screenAudioElement.value
+    if (!audio) return
+    audio.muted = muted || webAudioActive || volume === 0
+    audio.volume = Math.max(0, Math.min(1, volume))
+    if (webAudioActive) screenAudioBlocked.value = false
+    if (!muted && audio.srcObject) void playSharedAudio()
+  },
+)
 
 watch(() => call.remoteScreenStream, stream => {
-  screenExpanded.value = false
-  screenLandscape.value = false
+  closeScreenFullscreen()
   showShareSettings.value = false
   if (stream) expand()
 })
@@ -1298,51 +1364,6 @@ function recoverSharedScreen() {
   if (document.visibilityState !== 'visible') return
   void playSharedScreen()
   void playSharedAudio()
-}
-
-function syncFullscreenState() {
-  nativeFullscreen.value = !!document.fullscreenElement
-  if (!nativeFullscreen.value) screenLandscape.value = false
-}
-
-async function toggleScreenFullscreen() {
-  try {
-    if (document.fullscreenElement) {
-      await document.exitFullscreen()
-      screenExpanded.value = false
-      return
-    }
-    const video = screenVideo.value as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null
-    if (video?.webkitEnterFullscreen) {
-      video.webkitEnterFullscreen()
-      return
-    }
-    const stage = screenStage.value
-    if (stage?.requestFullscreen) {
-      await stage.requestFullscreen()
-      screenExpanded.value = false
-      nativeFullscreen.value = true
-      return
-    }
-    screenExpanded.value = !screenExpanded.value
-  } catch {
-    screenExpanded.value = !screenExpanded.value
-  }
-}
-
-async function toggleLandscape() {
-  screenLandscape.value = !screenLandscape.value
-  if (screenLandscape.value && !document.fullscreenElement && !screenExpanded.value) {
-    screenExpanded.value = true
-  }
-  const orientation = window.screen.orientation as (ScreenOrientation & {
-    lock?: (orientation: 'landscape') => Promise<void>
-    unlock?: () => void
-  }) | undefined
-  try {
-    if (screenLandscape.value && orientation?.lock) await orientation.lock('landscape')
-    else if (!screenLandscape.value && orientation?.unlock) orientation.unlock()
-  } catch { /* fallback to CSS rotation */ }
 }
 
 async function startScreenShare() {
@@ -2159,6 +2180,8 @@ function handleDeclineCall() {
   place-items: center;
 
   video {
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
     object-fit: contain;
@@ -2169,14 +2192,32 @@ function handleDeclineCall() {
     position: fixed;
     inset: 0;
     z-index: 1200;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
     border-radius: 0;
   }
 
-  &.is-landscape video {
-    transform: rotate(90deg);
-    max-width: 100vh;
-    max-height: 100vw;
+  &.is-filling video { object-fit: cover; }
+
+  @media (orientation: portrait) {
+    &.is-expanded.is-landscape > .v2vc-screen__content {
+      inset: 50% auto auto 50%;
+      width: 100vh;
+      height: 100vw;
+      width: 100dvh;
+      height: 100dvw;
+      transform: translate(-50%, -50%) rotate(90deg);
+    }
   }
+}
+
+.v2vc-screen__content {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
 }
 
 .v2vc-screen__audio { display: none; }

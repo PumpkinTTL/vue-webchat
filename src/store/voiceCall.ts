@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
 import { useWebSocketStore } from '@/store/websocket'
 import { useCallScreenShare } from '@/composables/useCallScreenShare'
+import { CallIceTrace, describeCallIce, loadCallIceServers } from '@/utils/callIce'
 import { collectMicDiagnostic, reportMicDiagnostic } from '@/utils/micDiagnostics'
 import { createLiveMediaPlayback, supportsLosslessMediaPlayback } from '@/utils/liveMediaPlayback'
 import type { LiveMediaPlayback } from '@/utils/liveMediaPlayback'
@@ -103,15 +104,9 @@ const defaultCaptureModes = (): Record<CaptureProcessingKey, CaptureProcessingMo
   noiseSuppression: 'default', echoCancellation: 'default', autoGainControl: 'default',
 })
 
-/** 免费 STUN：ICE 会并行尝试，多配几个提高打通率 */
-const ICE_SERVERS: RTCIceServer[] = [
-  { urls: 'stun:stun.qq.com:3478' },
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-]
-
 /** 对方来电超时（服务端也会在 30s 后取消，这里做本地兜底） */
 const RING_TIMEOUT_MS = 35000
+const CONNECT_TIMEOUT_MS = 20000
 /** 移动端切后台后 WebSocket/媒体链路可能短暂挂起，给恢复留出足够窗口。 */
 const RECOVERY_TIMEOUT_MS = 35000
 
@@ -193,12 +188,15 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   const elementPlayback = ref(false)
   /** iOS 可能拦截远端自动播放，置 true 后由用户点一下恢复 */
   const remotePlayBlocked = ref(false)
+  const remoteScreenWebAudioActive = ref(false)
   const supportsMediaPlayback = isIOSDevice() && supportsLosslessMediaPlayback()
   // 内部自动处理，只允许无损封装；不改变采集约束和声音效果，也不暴露产品开关。
   let useMediaPlayback = supportsMediaPlayback
   let mediaPlaybackActive = false
 
   let pc: RTCPeerConnection | null = null
+  let callIceServers: Promise<RTCIceServer[]> | null = null
+  const iceTraces = new WeakMap<RTCPeerConnection, CallIceTrace>()
   let callGeneration = 0
   let signalChain: Promise<void> = Promise.resolve()
   let pendingCandidates: RTCIceCandidateInit[] = []
@@ -226,6 +224,12 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let remoteLimiter: DynamicsCompressorNode | null = null
   let remoteDirectGain: GainNode | null = null
   let remoteMediaOutput: MediaStreamAudioDestinationNode | null = null
+  let remoteScreenAudioContext: AudioContext | null = null
+  let remoteScreenAudioStream: MediaStream | null = null
+  let remoteScreenAudioSource: MediaStreamAudioSourceNode | null = null
+  let remoteScreenAudioGain: GainNode | null = null
+  let remoteScreenAudioOutput: AudioNode | null = null
+  let remoteScreenMediaOutput: MediaStreamAudioDestinationNode | null = null
   let liveMediaPlayback: LiveMediaPlayback | null = null
   let mediaPlaybackRequest = 0
   /** 记录每个连接上真正的通话麦克风轨，接收端只播放与它配对的接收轨。 */
@@ -303,6 +307,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
   function cleanupPeer() {
     callGeneration++
+    callIceServers = null
     resumePreparing = false
     pendingResumeSignals = []
     recoveryGeneration = 0
@@ -317,6 +322,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     remoteStream = null
     elementPlayback.value = false
     releaseMediaPlayback()
+    disconnectRemoteScreenAudio()
     processingRequest++
     sidetoneRequest++
     clearSidetoneFade()
@@ -331,6 +337,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         pc.ontrack = null
         pc.ondatachannel = null
         pc.onicecandidate = null
+        pc.onicecandidateerror = null
         pc.onconnectionstatechange = null
         pc.oniceconnectionstatechange = null
         pc.close()
@@ -1080,6 +1087,84 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
+  function disconnectRemoteScreenAudio() {
+    try {
+      remoteScreenAudioSource?.disconnect()
+      remoteScreenAudioGain?.disconnect()
+    } catch {}
+    remoteScreenAudioContext = null
+    remoteScreenAudioStream = null
+    remoteScreenAudioSource = null
+    remoteScreenAudioGain = null
+    remoteScreenAudioOutput = null
+    remoteScreenMediaOutput = null
+    remoteScreenWebAudioActive.value = false
+    liveMediaPlayback?.setMuted(speakerMuted.value)
+  }
+
+  function applyRemoteScreenAudioGain(immediate = false) {
+    if (!remoteScreenAudioGain || !audioCtx) return
+    const value = screenShare.remoteAudioMuted.value ? 0 : screenShare.remoteAudioVolume.value
+    if (immediate) remoteScreenAudioGain.gain.value = value
+    else remoteScreenAudioGain.gain.setTargetAtTime(value, audioCtx.currentTime, 0.02)
+  }
+
+  /**
+   * 在话音限幅之后合流，电影声的峰值不会触发话音压缩。
+   * 共享声音沿用通话选择的输出设备和 iOS 媒体播放路径。
+   */
+  function syncRemoteScreenAudioGraph(forceSource = false) {
+    const stream = screenShare.remoteAudioStream.value
+    const ctx = audioCtx
+    if (!stream || !ctx || ctx.state !== 'running' || !isBusy.value) {
+      remoteScreenWebAudioActive.value = false
+      return false
+    }
+
+    if (forceSource || !remoteScreenAudioSource || !remoteScreenAudioGain
+      || remoteScreenAudioContext !== ctx || remoteScreenAudioStream !== stream) {
+      disconnectRemoteScreenAudio()
+      try {
+        const source = ctx.createMediaStreamSource(stream)
+        const gain = ctx.createGain()
+        gain.gain.value = screenShare.remoteAudioMuted.value ? 0 : screenShare.remoteAudioVolume.value
+        source.connect(gain)
+        remoteScreenAudioContext = ctx
+        remoteScreenAudioStream = stream
+        remoteScreenAudioSource = source
+        remoteScreenAudioGain = gain
+      } catch {
+        disconnectRemoteScreenAudio()
+        return false
+      }
+    }
+
+    const output = remoteDirectGain || ctx.destination
+    if (remoteScreenAudioOutput !== output || remoteScreenMediaOutput !== remoteMediaOutput) {
+      try {
+        remoteScreenAudioGain.disconnect()
+        remoteScreenAudioGain.connect(output)
+        if (remoteMediaOutput) remoteScreenAudioGain.connect(remoteMediaOutput)
+        remoteScreenAudioOutput = output
+        remoteScreenMediaOutput = remoteMediaOutput
+      } catch {
+        disconnectRemoteScreenAudio()
+        return false
+      }
+    }
+    applyRemoteScreenAudioGain()
+    remoteScreenWebAudioActive.value = true
+    liveMediaPlayback?.setMuted(false)
+    return true
+  }
+
+  async function activateRemoteScreenAudio(stream: MediaStream) {
+    if (screenShare.remoteAudioStream.value !== stream) return
+    if (audioCtx?.state !== 'running') await ensureAudioContext()
+    if (screenShare.remoteAudioStream.value !== stream || !isBusy.value) return
+    syncRemoteScreenAudioGraph()
+  }
+
   /**
    * 把远端音频接到播放链路。
    * 使用 Web Audio 保留增益、人声增强与电平表。
@@ -1139,6 +1224,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       remoteDirectGain.gain.value = 1
       remoteLimiter.connect(remoteDirectGain)
       remoteDirectGain.connect(audioCtx.destination)
+      syncRemoteScreenAudioGraph()
 
       // 电平表分支：analyser 经 0 增益接 destination，保证持续被采样
       if (!remoteLevelAnalyser) {
@@ -1163,6 +1249,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       }
       remoteGain = null
       remoteDirectGain = null
+      disconnectRemoteScreenAudio()
       playRemoteViaElement(stream)
     }
   }
@@ -1197,6 +1284,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         }
       } else playRemoteViaElement(remoteStream)
     }
+    syncRemoteScreenAudioGraph()
   }
 
   function recoverAudio() {
@@ -1347,6 +1435,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     if (pc) {
       lines.push(`pc: ${pc.connectionState}/${pc.iceConnectionState}`)
       lines.push(`signaling: ${pc.signalingState} remoteDescription=${!!pc.remoteDescription} queuedIce=${pendingCandidates.length}`)
+      const iceTrace = iceTraces.get(pc)
+      if (iceTrace) lines.push(`call: ${callId.value}`, `iceGathering: ${pc.iceGatheringState}`, iceTrace.summary())
       const localVoiceTrack = localStream?.getAudioTracks()[0]
       const voiceTransceiver = localVoiceTrack
         ? pc.getTransceivers().find(t => t.sender.track === localVoiceTrack)
@@ -1357,6 +1447,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       )
       try {
         const stats = await pc.getStats()
+        lines.push(describeCallIce(stats))
         stats.forEach((r: any) => {
           if (r.type === 'outbound-rtp' && r.kind === 'audio') {
             lines.push(`out: mid=${r.mid ?? 'n/a'} bytes=${r.bytesSent} pkts=${r.packetsSent}`)
@@ -1398,7 +1489,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
   /** 设置远端增益倍数（1.0 = 原始音量，最高 5.0） */
   function setRemoteGain(multiplier: number) {
-    const safe = Math.max(0.5, Math.min(5, multiplier))
+    const safe = Math.max(0, Math.min(5, multiplier))
     remoteGainValue.value = safe
     if (isIOSDevice() && remoteStream && !remoteGain) {
       const stream = remoteStream
@@ -1549,8 +1640,11 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
-  function createPeer(): RTCPeerConnection {
-    const conn = new RTCPeerConnection({ iceServers: ICE_SERVERS })
+  function createPeer(iceServers: RTCIceServer[]): RTCPeerConnection {
+    // 通话、共享音视频和数据通道使用同一组 ICE 候选，优先直连。
+    const conn = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' })
+    const iceTrace = new CallIceTrace(iceServers)
+    iceTraces.set(conn, iceTrace)
 
     conn.ondatachannel = (event) => {
       if (pc === conn) screenShare.bindChannel(event.channel)
@@ -1560,12 +1654,17 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       if (pc !== conn) return
       if (ev.candidate) {
         const resumeGeneration = peerResumeGenerations.get(conn) || 0
-        useWebSocketStore().voiceSignal(callId.value, {
+        const sent = useWebSocketStore().voiceSignal(callId.value, {
           type: 'candidate',
           candidate: ev.candidate.toJSON(),
           ...(resumeGeneration ? { resume_generation: resumeGeneration } : {}),
         })
+        if (sent) iceTrace.record('sent', ev.candidate.candidate)
+        else if (ev.candidate.candidate) iceTrace.failedSends++
       }
+    }
+    conn.onicecandidateerror = ({ errorCode }) => {
+      if (pc === conn) iceTrace.serverErrors.add(errorCode)
     }
 
     conn.ontrack = (ev) => {
@@ -1599,8 +1698,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         }
         stopRingtone()
       } else if (s === 'failed' && state.value !== 'recovering') {
-        endCall(true)
-        showErrorNotice('连接失败，可能是网络限制', 8000)
+        finishFailedConnection('voice-call-ice-failed')
       }
     }
 
@@ -1623,22 +1721,53 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         }
         stopRingtone()
       } else if (conn.iceConnectionState === 'failed' && state.value !== 'recovering') {
-        endCall(true)
-        showErrorNotice('网络不通，无法建立音频通道', 8000)
+        finishFailedConnection('voice-call-ice-failed')
       }
     }
 
     return conn
   }
 
+  async function applyRemoteCandidate(conn: RTCPeerConnection, candidate: RTCIceCandidateInit) {
+    const trace = iceTraces.get(conn)
+    try {
+      await conn.addIceCandidate(candidate)
+      if (trace && candidate.candidate) trace.acceptedCandidates++
+    } catch (error) {
+      if (trace) trace.rejectedCandidates++
+      // 单个浏览器候选被拒绝不影响后续候选或 SDP。
+      console.warn('[VoiceCall] ICE candidate rejected', (error as Error)?.name)
+    }
+  }
+
+  function sendVoiceDescription(conn: RTCPeerConnection, type: 'offer' | 'answer') {
+    const sdp = conn.localDescription
+    const mids = screenShare.getMids()
+    if (type === 'answer') screenShare.completeNegotiation(mids.video, mids.audio)
+    else if (mids.audio) screenAudioMids.set(conn, mids.audio)
+    const resumeGeneration = peerResumeGenerations.get(conn)
+    const sent = useWebSocketStore().voiceSignal(callId.value, {
+      type,
+      sdp,
+      screenVideoMid: mids.video,
+      screenAudioMid: mids.audio,
+      ...(resumeGeneration ? { resume_generation: resumeGeneration } : {}),
+    })
+    const trace = iceTraces.get(conn)
+    if (sent) trace?.record('sent', sdp?.sdp)
+    else if (trace) trace.failedSends++
+  }
+
   async function handleVoiceSignal(conn: RTCPeerConnection, payload: VoiceSignalPayload, generation: number) {
     const current = () => pc === conn && generation === callGeneration
     if (!current()) return
+    const iceTrace = iceTraces.get(conn)
     if (payload.type === 'candidate') {
       if (!payload.candidate) return
+      iceTrace?.record('received', payload.candidate.candidate || '')
       if (!conn.remoteDescription) {
         pendingCandidates.push(payload.candidate)
-      } else await conn.addIceCandidate(payload.candidate)
+      } else await applyRemoteCandidate(conn, payload.candidate)
       return
     }
     if (!payload.sdp) return
@@ -1653,6 +1782,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       await conn.setRemoteDescription(payload.sdp)
     } else return
     if (!current()) return
+    iceTrace?.record('received', payload.sdp.sdp || '')
     if (payload.type === 'offer') {
       screenShare.acceptOffer(conn, payload.screenVideoMid, payload.screenAudioMid)
       await screenShare.restoreTracks()
@@ -1662,8 +1792,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     const candidates = pendingCandidates.splice(0)
     for (const candidate of candidates) {
       if (!current()) return
-      try { await conn.addIceCandidate(candidate) }
-      catch (error) { console.warn('[VoiceCall] ICE candidate rejected', error) }
+      await applyRemoteCandidate(conn, candidate)
     }
     if (!current()) return
     if (payload.type === 'offer') {
@@ -1671,17 +1800,17 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       if (!current()) return
       await conn.setLocalDescription(answer)
       if (!current()) return
-      const screenMids = screenShare.getMids()
-      screenShare.completeNegotiation(screenMids.video, screenMids.audio)
-      useWebSocketStore().voiceSignal(callId.value, {
-        type: 'answer',
-        sdp: conn.localDescription,
-        screenVideoMid: screenMids.video,
-        screenAudioMid: screenMids.audio,
-        ...(recoveryGeneration ? { resume_generation: recoveryGeneration } : {}),
-      })
+      sendVoiceDescription(conn, 'answer')
     }
     void applyHighQualityAudio()
+  }
+
+  function finishFailedConnection(action: 'voice-call-ice-failed' | 'voice-call-connect-timeout', recovering = false) {
+    const notice = recovering ? '通话恢复超时，请重新拨打'
+      : (pc && iceTraces.get(pc)?.failureMessage(pc)) || '通话协商未完成，请重新拨打'
+    void collectAudioStats().then(log => reportMicDiagnostic(action, log))
+    endCall(true)
+    showErrorNotice(notice, 8000)
   }
 
   // ==================== 通话控制 ====================
@@ -1697,7 +1826,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     void ensureAudioContext()
   }
 
-  /** 初次建连 15 秒，移动端断线恢复最多等待 35 秒。 */
+  /** 给移动网 ICE 和 TURN 回退留出时间，仍受总超时约束。 */
   function startConnectWatchdog() {
     if (connectWatchdog) clearTimeout(connectWatchdog)
     const generation = callGeneration
@@ -1705,15 +1834,10 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     connectWatchdog = setTimeout(() => {
       if (generation !== callGeneration) return
       if (state.value === 'connecting' || state.value === 'recovering') {
-        void collectAudioStats().then((log) => reportMicDiagnostic('voice-call-connect-timeout', log))
-        const notice = recovering
-          ? '通话恢复超时，请重新拨打'
-          : '连接超时，可能双方网络限制（可尝试换网络后重拨）'
-        endCall(true)
-        showErrorNotice(notice, 8000)
+        finishFailedConnection('voice-call-connect-timeout', recovering)
       }
       connectWatchdog = null
-    }, recovering ? RECOVERY_TIMEOUT_MS : 15000)
+    }, recovering ? RECOVERY_TIMEOUT_MS : CONNECT_TIMEOUT_MS)
   }
 
   /** 主叫：发起通话 */
@@ -1728,6 +1852,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     state.value = 'calling'
     // 在点击手势里先建 AudioContext，iOS 才允许之后 resume（电平表/远端播放依赖它）
     prepareCallAudioContext()
+    callIceServers = loadCallIceServers(useWebSocketStore().currentRoomId)
     try {
       await ensureMic()
       if (generation !== callGeneration) return
@@ -1755,8 +1880,10 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     try {
       await ensureMic()
       if (generation !== callGeneration) return
+      const iceServers = await (callIceServers ?? loadCallIceServers(useWebSocketStore().currentRoomId))
+      if (generation !== callGeneration) return
       // 先准备接收 offer 的连接，最后才通知主叫开始协商。
-      pc = createPeer()
+      pc = createPeer(iceServers)
       addLocalTracks(pc)
       if (ringTimeoutTimer) { clearTimeout(ringTimeoutTimer); ringTimeoutTimer = null }
       state.value = 'connecting'
@@ -1789,7 +1916,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   }
 
   /** 刷新恢复时只重建 PeerConnection，保留仍在工作的麦克风采集链。 */
-  function replacePeerForResume(): RTCPeerConnection {
+  function replacePeerForResume(iceServers: RTCIceServer[]): RTCPeerConnection {
     callGeneration++
     pendingCandidates = []
     signalChain = Promise.resolve()
@@ -1803,12 +1930,13 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         pc.ontrack = null
         pc.ondatachannel = null
         pc.onicecandidate = null
+        pc.onicecandidateerror = null
         pc.onconnectionstatechange = null
         pc.oniceconnectionstatechange = null
         pc.close()
       } catch {}
     }
-    const conn = createPeer()
+    const conn = createPeer(iceServers)
     pc = conn
     peerResumeGenerations.set(conn, recoveryGeneration)
     addLocalTracks(conn)
@@ -2067,9 +2195,12 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     const preparationCallGeneration = callGeneration
     const isCurrent = () => resumingCallId === callId.value && generation === recoveryGeneration
     try {
-      await ensureMic()
+      const [iceServers] = await Promise.all([
+        loadCallIceServers(useWebSocketStore().currentRoomId),
+        ensureMic(),
+      ])
       if (preparationCallGeneration !== callGeneration || !isCurrent()) return
-      const conn = replacePeerForResume()
+      const conn = replacePeerForResume(iceServers)
       state.value = 'connecting'
       startConnectWatchdog()
       const callCycle = callGeneration
@@ -2081,15 +2212,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         if (pc !== conn || !isCurrent()) return
         await conn.setLocalDescription(offer)
         if (pc !== conn || !isCurrent()) return
-        const screenMids = screenShare.getMids()
-        if (screenMids.audio) screenAudioMids.set(conn, screenMids.audio)
-        useWebSocketStore().voiceSignal(resumingCallId, {
-          type: 'offer',
-          sdp: conn.localDescription,
-          screenVideoMid: screenMids.video,
-          screenAudioMid: screenMids.audio,
-          resume_generation: generation,
-        })
+        sendVoiceDescription(conn, 'offer')
       }
       resumePreparing = false
       const queuedSignals = pendingResumeSignals.filter((payload) => {
@@ -2133,6 +2256,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       peerAvatar.value = data.from_avatar || ws.onlineUsers.find((user) => Number(user.user_id) === Number(data.from_user_id))?.avatar || ''
       callId.value = data.call_id || ''
       state.value = 'ringing'
+      callIceServers = loadCallIceServers(ws.currentRoomId)
       clearError()
       // 提前准备 AudioContext，接听后立即可用
       void ensureAudioContext()
@@ -2161,25 +2285,20 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       state.value = 'connecting'
       persistCallSnapshot()
       const generation = callGeneration
+      startConnectWatchdog()
       try {
-        const conn = createPeer()
+        const iceServers = await (callIceServers ?? loadCallIceServers(ws.currentRoomId))
+        if (generation !== callGeneration) return
+        const conn = createPeer(iceServers)
         pc = conn
         addLocalTracks(conn)
         screenShare.addToOffer(conn)
-        startConnectWatchdog()
         void ensureAudioContext()
         const offer = await conn.createOffer()
         if (generation !== callGeneration || pc !== conn) return
         await conn.setLocalDescription(offer)
         if (generation !== callGeneration || pc !== conn) return
-        const screenMids = screenShare.getMids()
-        if (screenMids.audio) screenAudioMids.set(conn, screenMids.audio)
-        ws.voiceSignal(callId.value, {
-          type: 'offer',
-          sdp: conn.localDescription,
-          screenVideoMid: screenMids.video,
-          screenAudioMid: screenMids.audio,
-        })
+        sendVoiceDescription(conn, 'offer')
         persistCallSnapshot()
       } catch (e: any) {
         if (generation !== callGeneration) return
@@ -2297,6 +2416,23 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     )
   }
 
+  watch(
+    () => screenShare.remoteAudioStream.value,
+    (stream) => {
+      disconnectRemoteScreenAudio()
+      if (!stream) return
+      if (audioCtx?.state === 'running') syncRemoteScreenAudioGraph(true)
+      else void activateRemoteScreenAudio(stream)
+    },
+    { flush: 'sync' },
+  )
+
+  watch(
+    [() => screenShare.remoteAudioMuted.value, () => screenShare.remoteAudioVolume.value],
+    () => applyRemoteScreenAudioGain(),
+    { flush: 'sync' },
+  )
+
   // ==================== 铃声（Web Audio 合成） ====================
 
   let ringCtx: AudioContext | null = null
@@ -2403,6 +2539,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     remoteScreenAudioStream: screenShare.remoteAudioStream,
     remoteScreenHasAudio: screenShare.remoteHasAudio,
     remoteScreenAudioMuted: screenShare.remoteAudioMuted,
+    remoteScreenAudioVolume: screenShare.remoteAudioVolume,
+    remoteScreenWebAudioActive,
     screenShareIncludeAudio: screenShare.includeAudio,
     screenShareQuality: screenShare.quality,
     screenShareFrameRate: screenShare.frameRate,
@@ -2411,6 +2549,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     setScreenShareIncludeAudio: screenShare.setIncludeAudio,
     setScreenShareQuality: screenShare.setQuality,
     setScreenShareFrameRate: screenShare.setFrameRate,
+    setRemoteScreenAudioVolume: screenShare.setRemoteAudioVolume,
     toggleRemoteScreenAudio: screenShare.toggleRemoteAudio,
     startScreenShare: () => { if (isActive.value) return screenShare.start() },
     stopScreenShare: screenShare.stop,

@@ -169,7 +169,7 @@
               </span>
               <span class="v2-row__label">版本日志</span>
               <span class="v2-row__val tabular">
-                v{{ currentVersion || '2.3.4' }}
+                v{{ currentVersion || '2.3.7' }}
                 <svg class="v2-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="m9 18 6-6-6-6" />
                 </svg>
