@@ -27,6 +27,10 @@ export type CallState = 'idle' | 'calling' | 'ringing' | 'connecting' | 'recover
 export type CaptureProcessingKey = 'noiseSuppression' | 'echoCancellation' | 'autoGainControl'
 export type CaptureProcessingMode = 'default' | 'on' | 'off'
 export type SidetoneTone = 'natural' | 'warm'
+export interface CallAudioInputDevice {
+  deviceId: string
+  label: string
+}
 interface VoiceSignalPayload {
   type: 'offer' | 'answer' | 'candidate'
   sdp?: RTCSessionDescriptionInit
@@ -43,6 +47,16 @@ interface MicRequest {
 
 const CAPTURE_PROCESSING_KEYS: CaptureProcessingKey[] = ['noiseSuppression', 'echoCancellation', 'autoGainControl']
 const CALL_SNAPSHOT_KEY = 'chat_active_call_snapshot'
+const INPUT_DEVICE_STORAGE_KEY = 'call_input_device_id'
+const HEADSET_DEVICE_RE = /headphone|headset|earphone|airpods|earbuds|bluetooth|耳机|耳麦|蓝牙/i
+
+function readInputDevicePreference(): string {
+  try {
+    return (localStorage.getItem(INPUT_DEVICE_STORAGE_KEY) || '').trim()
+  } catch {
+    return ''
+  }
+}
 
 export interface CallSnapshot {
   version: 1
@@ -131,6 +145,9 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   const outputLabel = ref<string>('')
   /** 当前使用的麦克风设备名 */
   const inputLabel = ref<string>('')
+  const inputDevices = ref<CallAudioInputDevice[]>([])
+  const selectedInputDeviceId = ref<string>(readInputDevicePreference())
+  const inputBusy = ref(false)
   const errorMessage = ref<string>('')
   let errorNoticeTimer: ReturnType<typeof setTimeout> | null = null
   let errorNoticeSeq = 0
@@ -191,6 +208,9 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let participantId = ''
   let micRecoveryPending = false
   let micRecoveryTimer: ReturnType<typeof setTimeout> | null = null
+  let micSwitchRequest = 0
+  let activeInputDeviceId = ''
+  let audioDeviceInventory: MediaDeviceInfo[] = []
   let remoteAudioEl: HTMLAudioElement | null = null
   let remoteElementPlayPending = false
   let remoteElementPlayRequest = 0
@@ -405,6 +425,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     captureCapabilities.value = {}
     processingBusy.value = false
     processingError.value = ''
+    inputBusy.value = false
+    activeInputDeviceId = ''
     outputLabel.value = ''
     inputLabel.value = ''
     resumeAttemptedFor = ''
@@ -467,7 +489,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   async function setCaptureProcessing(key: CaptureProcessingKey, mode: CaptureProcessingMode) {
     if (!CAPTURE_PROCESSING_KEYS.includes(key) || !['default', 'on', 'off'].includes(mode)) return
     const track = localStream?.getAudioTracks()[0]
-    if (!track || track.readyState !== 'live' || processingBusy.value || micRecoveryPending || !canAdjustCapture(key)) return
+    if (!track || track.readyState !== 'live' || processingBusy.value || inputBusy.value
+      || micRecoveryPending || !canAdjustCapture(key)) return
     const request = ++processingRequest
     const previous = { ...track.getConstraints() }
     const constraints: MediaTrackConstraints = { ...previous }
@@ -495,6 +518,125 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   }
 
   // ==================== 设备 ====================
+
+  function rememberInputDevicePreference(deviceId: string) {
+    selectedInputDeviceId.value = deviceId
+    try {
+      if (deviceId) localStorage.setItem(INPUT_DEVICE_STORAGE_KEY, deviceId)
+      else localStorage.removeItem(INPUT_DEVICE_STORAGE_KEY)
+    } catch {}
+  }
+
+  function isMissingDeviceError(error: any): boolean {
+    return error?.name === 'NotFoundError'
+      || error?.name === 'OverconstrainedError'
+      || error?.name === 'NotReadableError'
+  }
+
+  async function refreshAudioDevices(): Promise<MediaDeviceInfo[]> {
+    if (!navigator.mediaDevices?.enumerateDevices) {
+      audioDeviceInventory = []
+      inputDevices.value = []
+      return []
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices()
+      audioDeviceInventory = devices
+      const seen = new Set<string>()
+      const inputs: CallAudioInputDevice[] = []
+      for (const device of devices) {
+        if (device.kind !== 'audioinput' || !device.deviceId) continue
+        if (device.deviceId === 'default' || device.deviceId === 'communications' || seen.has(device.deviceId)) continue
+        seen.add(device.deviceId)
+        inputs.push({
+          deviceId: device.deviceId,
+          label: (device.label || `麦克风 ${inputs.length + 1}`).trim(),
+        })
+      }
+      inputDevices.value = inputs
+      if (selectedInputDeviceId.value && !inputs.some((device) => device.deviceId === selectedInputDeviceId.value)) {
+        rememberInputDevicePreference('')
+      }
+      return devices
+    } catch {
+      return audioDeviceInventory
+    }
+  }
+
+  function preferredInputDevice(devices: MediaDeviceInfo[] = audioDeviceInventory): MediaDeviceInfo | undefined {
+    const inputs = devices.filter((device) =>
+      device.kind === 'audioinput'
+      && device.deviceId
+      && device.deviceId !== 'default'
+      && device.deviceId !== 'communications'
+    )
+    if (selectedInputDeviceId.value) {
+      return inputs.find((device) => device.deviceId === selectedInputDeviceId.value)
+    }
+    const outputs = devices.filter((device) => device.kind === 'audiooutput' && HEADSET_DEVICE_RE.test(device.label || ''))
+    for (const output of outputs) {
+      if (output.groupId) {
+        const pairedInput = inputs.find((device) => device.groupId && device.groupId === output.groupId)
+        if (pairedInput) return pairedInput
+      }
+    }
+    return inputs.find((device) => HEADSET_DEVICE_RE.test(device.label || ''))
+  }
+
+  function requestedInputDeviceId(): string {
+    if (selectedInputDeviceId.value) return selectedInputDeviceId.value
+    return preferredInputDevice()?.deviceId || ''
+  }
+
+  function buildMicConstraints(fullProcessing: boolean, deviceId?: string): MediaStreamConstraints {
+    const audio: MediaTrackConstraints = fullProcessing
+      ? {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        }
+      : {}
+    if (deviceId) audio.deviceId = { exact: deviceId }
+    return {
+      audio: Object.keys(audio).length ? audio : true,
+      video: false,
+    }
+  }
+
+  function activeInputLabel(track?: MediaStreamTrack | null): string {
+    if (!track) return ''
+    const deviceId = String(track.getSettings?.().deviceId || '')
+    const known = inputDevices.value.find((device) => device.deviceId === deviceId)
+    return known?.label || track.label || '默认麦克风'
+  }
+
+  function resetLocalMeterSource() {
+    try {
+      localLevelSource?.disconnect()
+      localLevelAnalyser?.disconnect()
+      localLevelSink?.disconnect()
+    } catch {}
+    localLevelSource = null
+    localLevelAnalyser = null
+    localLevelSink = null
+    localLevel.value = 0
+  }
+
+  async function requestReplacementMic(deviceId?: string) {
+    try {
+      return await requestMicStream(buildMicConstraints(!isIOSDevice(), deviceId))
+    } catch (error) {
+      if (!deviceId || !isMissingDeviceError(error)) throw error
+      if (selectedInputDeviceId.value === deviceId) {
+        rememberInputDevicePreference('')
+        processingError.value = '已选麦克风不可用，已切回自动选择'
+      } else {
+        processingError.value = '所选耳机麦克风暂不可用，已使用系统回退设备'
+      }
+      return await requestMicStream(buildMicConstraints(!isIOSDevice(), undefined))
+    }
+  }
 
   /**
    * 申请麦克风（优先使用耳机麦克风）
@@ -585,18 +727,12 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       )
     }
 
-    const fullConstraints: MediaStreamConstraints = {
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-        channelCount: 1,
-      },
-      video: false,
-    }
+    await refreshAudioDevices()
+    const requestedDeviceId = requestedInputDeviceId()
+    const fullConstraints = buildMicConstraints(true, requestedDeviceId || undefined)
     // iOS 默认保留系统采集设置，用户可在通话设置里选择受支持的处理。
-    const firstConstraints: MediaStreamConstraints = isIOS
-      ? { audio: true, video: false }
+    const firstConstraints = isIOS
+      ? buildMicConstraints(false, requestedDeviceId || undefined)
       : fullConstraints
 
     try {
@@ -607,8 +743,12 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       if (e?.name === 'NotAllowedError' || e?.name === 'SecurityError') {
         throw new Error(describeError(e))
       }
+      if (requestedDeviceId && selectedInputDeviceId.value === requestedDeviceId && isMissingDeviceError(e)) {
+        rememberInputDevicePreference('')
+        processingError.value = '已选麦克风不可用，已切回自动选择'
+      }
       try {
-        const retry = await requestMicStream(isIOS ? fullConstraints : { audio: true, video: false })
+        const retry = await requestMicStream(buildMicConstraints(isIOS, undefined))
         localStream = adoptMic(retry)
       } catch (e2: any) {
         void collectMicDiagnostic('voice-call-getUserMedia-failed', e2 || e, {
@@ -627,13 +767,28 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     if (!localStream) {
       throw new Error('麦克风初始化失败')
     }
-    const track = localStream.getAudioTracks()[0]
+    await refreshAudioDevices()
+    let track = localStream.getAudioTracks()[0]
     if (track) {
+      activeInputDeviceId = String(track.getSettings?.().deviceId || '')
+        || inputDevices.value.find((device) => device.label === track?.label)?.deviceId
+        || ''
       track.enabled = !muted.value
-      inputLabel.value = track.label || '默认麦克风'
+      inputLabel.value = activeInputLabel(track)
       await initializeCaptureProcessing(track)
       if (generation !== callGeneration) throw new Error('通话已取消')
       watchMicTrack(track)
+    }
+    // 首次授权后设备名称才可读；自动模式下优先切到已连接耳机麦克风。
+    if (!selectedInputDeviceId.value && track) {
+      const preferred = preferredInputDevice()
+      const currentId = String(track.getSettings?.().deviceId || '')
+      const sameDevice = (preferred && currentId && preferred.deviceId === currentId)
+        || (preferred && preferred.label && preferred.label === track.label)
+      if (preferred && !sameDevice) {
+        await switchMicrophone(preferred.deviceId, true)
+        track = localStream?.getAudioTracks()[0] || track
+      }
     }
     void collectMicDiagnostic('voice-call-request-success', undefined, {
       track: track?.label,
@@ -643,6 +798,104 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     })
     startLevelLoop()
     return localStream
+  }
+
+  async function switchMicrophone(deviceId: string | undefined, force = false): Promise<boolean> {
+    const previous = localStream
+    const previousTrack = previous?.getAudioTracks()[0]
+    const liveStates = ['calling', 'ringing', 'connecting', 'recovering', 'active']
+    if (!previous || !previousTrack || !liveStates.includes(state.value) || processingBusy.value) return false
+
+    const previousDeviceId = String(previousTrack.getSettings?.().deviceId || '')
+    if (!force && deviceId && previousTrack.readyState === 'live' && !previousTrack.muted
+      && previousDeviceId === deviceId) {
+      inputLabel.value = activeInputLabel(previousTrack)
+      return true
+    }
+
+    const request = ++micSwitchRequest
+    const generation = callGeneration
+    const conn = pc
+    let replacement: MediaStream | null = null
+    let fallbackNotice = ''
+    inputBusy.value = true
+    processingError.value = ''
+    try {
+      const req = await requestReplacementMic(deviceId)
+      fallbackNotice = processingError.value
+      replacement = req.stream
+      if (request !== micSwitchRequest || generation !== callGeneration
+        || localStream !== previous || !isBusy.value) {
+        replacement.getTracks().forEach((track) => track.stop())
+        return false
+      }
+      const next = replacement.getAudioTracks()[0]
+      if (!next) throw new Error('没有可用的麦克风音轨')
+      const nextDeviceId = String(next.getSettings?.().deviceId || '')
+      if (previousTrack.readyState === 'live' && !previousTrack.muted
+        && nextDeviceId && nextDeviceId === previousDeviceId) {
+        replacement.getTracks().forEach((track) => track.stop())
+        restoreAudioSession(req.boosted)
+        inputLabel.value = activeInputLabel(previousTrack)
+        processingError.value = fallbackNotice
+        return true
+      }
+      next.enabled = !muted.value
+
+      let sender: RTCRtpSender | undefined
+      if (conn) {
+        const voiceTrack = voiceAudioTracks.get(conn) || previousTrack
+        sender = conn.getSenders().find((item) => item.track === voiceTrack)
+          || conn.getTransceivers().find((item) => item.sender.track === voiceTrack)?.sender
+        if (!sender) throw new Error('没有找到通话麦克风发送器')
+        await sender.replaceTrack(next)
+        if (request !== micSwitchRequest || generation !== callGeneration
+          || pc !== conn || localStream !== previous) {
+          if (pc === conn) await sender.replaceTrack(previousTrack).catch(() => {})
+          replacement.getTracks().forEach((track) => track.stop())
+          return false
+        }
+        voiceAudioTracks.set(conn, next)
+      }
+
+      micSessionBoosted = micSessionBoosted || req.boosted
+      localStream = replacement
+      activeInputDeviceId = nextDeviceId || deviceId || ''
+      watchMicTrack(next)
+      await refreshAudioDevices()
+      inputLabel.value = activeInputLabel(next)
+      await initializeCaptureProcessing(next)
+      if (localStream !== replacement || generation !== callGeneration) return false
+      resetLocalMeterSource()
+      if (sidetone.value) void startSidetoneGraph()
+      else releaseSidetoneGraph(false)
+      previous.getTracks().forEach((track) => track.stop())
+      processingError.value = fallbackNotice
+      return true
+    } catch {
+      replacement?.getTracks().forEach((track) => track.stop())
+      processingError.value = '麦克风切换失败，已保留当前麦克风'
+      return false
+    } finally {
+      if (request === micSwitchRequest) inputBusy.value = false
+    }
+  }
+
+  async function setInputDevice(deviceId: string): Promise<boolean> {
+    await refreshAudioDevices()
+    const next = String(deviceId || '').trim()
+    if (next && !inputDevices.value.some((device) => device.deviceId === next)) {
+      processingError.value = '该麦克风已断开，请重新选择'
+      return false
+    }
+    const previous = selectedInputDeviceId.value
+    if (previous === next) return true
+    rememberInputDevicePreference(next)
+    if (!localStream || !isBusy.value) return true
+    const target = next || preferredInputDevice()?.deviceId
+    const switched = await switchMicrophone(target, true)
+    if (!switched) rememberInputDevicePreference(previous)
+    return switched
   }
 
   function watchMicTrack(track: MediaStreamTrack) {
@@ -666,42 +919,14 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     if (!previous || !conn || !track || micRecoveryPending || processingBusy.value || document.visibilityState === 'hidden') return
     if (track.readyState === 'live' && !track.muted) return
     micRecoveryPending = true
-    let replacement: MediaStream | null = null
     try {
-      const req = await requestMicStream({ audio: true, video: false })
-      replacement = req.stream
-      if (localStream !== previous || pc !== conn) {
-        replacement.getTracks().forEach((t) => t.stop())
-        if (!localStream) restoreAudioSession(req.boosted)
-        return
-      }
-      micSessionBoosted = micSessionBoosted || req.boosted
-      const next = replacement.getAudioTracks()[0]
-      const sender = conn.getSenders().find((item) => item.track?.kind === 'audio')
-      if (!next || !sender) throw new Error('麦克风恢复失败')
-      next.enabled = !muted.value
-      await sender.replaceTrack(next)
-      if (localStream !== previous || pc !== conn) {
-        replacement.getTracks().forEach((t) => t.stop())
-        return
-      }
-      localStream = replacement
-      watchMicTrack(next)
-      inputLabel.value = next.label || '默认麦克风'
-      await initializeCaptureProcessing(next)
-      if (localStream !== replacement || pc !== conn) return
-      for (const node of [localLevelSource, localLevelAnalyser, localLevelSink]) {
-        try { node?.disconnect() } catch {}
-      }
-      localLevelSource = null
-      localLevelAnalyser = null
-      localLevelSink = null
-      releaseSidetoneGraph(false)
-      if (sidetone.value) void startSidetoneGraph()
-      previous.getTracks().forEach((item) => item.stop())
+      await refreshAudioDevices()
+      const target = preferredInputDevice()?.deviceId
+      const recovered = await switchMicrophone(target, true)
+      if (!recovered) throw new Error('麦克风恢复失败')
+      if (localStream === previous || pc !== conn) return
       clearError()
     } catch {
-      replacement?.getTracks().forEach((item) => item.stop())
       if (localStream === previous) {
         showErrorNotice('麦克风被系统中断，请点按恢复声音', 0)
         remotePlayBlocked.value = true
@@ -1227,13 +1452,39 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
-  /** 通话中热插拔耳机：监听设备变化，自动切到耳机 */
+  async function handleDeviceChange() {
+    const previouslySelected = selectedInputDeviceId.value
+    const devices = await refreshAudioDevices()
+    if (isActive.value || state.value === 'connecting') void applyBestOutput()
+    if (!isBusy.value || !localStream || inputBusy.value || micRecoveryPending) return
+
+    const inputs = devices.filter((device) =>
+      device.kind === 'audioinput' && device.deviceId && device.deviceId !== 'default' && device.deviceId !== 'communications'
+    )
+    let disconnectNotice = ''
+    if (previouslySelected && !inputs.some((device) => device.deviceId === previouslySelected)) {
+      disconnectNotice = '当前麦克风已断开，已切换至可用设备'
+    }
+    const track = localStream.getAudioTracks()[0]
+    const currentId = activeInputDeviceId || String(track?.getSettings?.().deviceId || '')
+    const currentExists = !currentId || currentId === 'default' || currentId === 'communications'
+      || inputs.some((device) => device.deviceId === currentId)
+    const preferred = preferredInputDevice(devices)
+    const targetId = selectedInputDeviceId.value || preferred?.deviceId
+    const shouldSwitch = !track || track.readyState !== 'live' || track.muted
+      || !currentExists
+      || !!targetId && currentId !== targetId
+    if (shouldSwitch) {
+      const switched = await switchMicrophone(targetId, true)
+      if (switched && !processingError.value) processingError.value = disconnectNotice
+    }
+  }
+
+  /** 通话中热插拔耳机/麦克风：同步设备列表，并在当前设备失联或需要优先耳机时无中断切轨。 */
   function bindDeviceChange() {
     if (!navigator.mediaDevices?.addEventListener) return
     navigator.mediaDevices.addEventListener('devicechange', () => {
-      if (isActive.value || state.value === 'connecting') {
-        void applyBestOutput()
-      }
+      void handleDeviceChange()
     })
   }
 
@@ -2137,6 +2388,9 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     remotePlayBlocked,
     outputLabel,
     inputLabel,
+    inputDevices,
+    selectedInputDeviceId,
+    inputBusy,
     errorMessage,
     duration,
     isBusy,
@@ -2175,6 +2429,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     setVoiceEnhancement,
     canAdjustCapture,
     setCaptureProcessing,
+    setInputDevice,
+    refreshAudioDevices,
     resumeRemotePlayback,
     ensureAudioContextForKaraoke,
     reset,

@@ -360,8 +360,9 @@
                   <span class="v2vc-gain__val tabular">{{ call.remoteGainValue.toFixed(1) }}x</span>
                 </div>
 
-                <div v-if="call.outputLabel" class="v2vc-device-line">
-                  {{ call.inputLabel || '默认麦克风' }} · {{ call.outputLabel }}
+                <div v-if="call.inputLabel || call.outputLabel" class="v2vc-device-line">
+                  {{ call.inputLabel || (call.outputLabel ? '默认麦克风' : '') }}
+                  <template v-if="call.outputLabel"> · {{ call.outputLabel }}</template>
                 </div>
               </section>
             </div>
@@ -605,6 +606,34 @@
 
                 <div class="v2vc-sheet__body">
                   <div class="v2vc-sheet-card">
+                    <div class="v2vc-sheet-row is-col">
+                      <div class="v2vc-sheet-row__text">
+                        <span>麦克风设备</span>
+                        <small>{{ call.inputLabel || '自动选择（优先耳机麦克风）' }}</small>
+                      </div>
+                      <div class="v2vc-device-select-wrap">
+                        <select
+                          class="v2vc-device-select"
+                          :value="call.selectedInputDeviceId"
+                          :disabled="call.inputBusy || call.processingBusy"
+                          aria-label="麦克风设备"
+                          @change="call.setInputDevice(($event.target as HTMLSelectElement).value)"
+                        >
+                          <option value="">自动选择（优先耳机）</option>
+                          <option
+                            v-for="device in call.inputDevices"
+                            :key="device.deviceId"
+                            :value="device.deviceId"
+                          >
+                            {{ device.label }}
+                          </option>
+                        </select>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="m7 10 5 5 5-5" />
+                        </svg>
+                      </div>
+                    </div>
+
                     <div v-for="control in captureControls" :key="control.key" class="v2vc-sheet-row is-col">
                       <div class="v2vc-sheet-row__text">
                         <span>{{ control.label }}</span>
@@ -617,7 +646,7 @@
                           type="button"
                           class="v2vc-seg__btn"
                           :class="{ 'is-active': call.captureModes[control.key] === mode.value }"
-                          :disabled="call.processingBusy || !call.canAdjustCapture(control.key)"
+                          :disabled="call.processingBusy || call.inputBusy || !call.canAdjustCapture(control.key)"
                           @click="call.setCaptureProcessing(control.key, mode.value)"
                         >
                           {{ mode.label }}
@@ -698,7 +727,9 @@
                     </div>
                   </div>
 
-                  <p v-if="call.processingBusy" class="v2vc-sheet__hint" role="status">正在调整声音…</p>
+                  <p v-if="call.processingBusy || call.inputBusy" class="v2vc-sheet__hint" role="status">
+                    {{ call.inputBusy ? '正在切换麦克风…' : '正在调整声音…' }}
+                  </p>
                   <p v-if="call.processingError" class="v2vc-sheet__err" role="status">{{ call.processingError }}</p>
                 </div>
               </section>
@@ -2498,6 +2529,42 @@ function handleDeclineCall() {
 
   span { font-size: 13.5px; color: var(--v2-ink-1); }
   small { font-size: 11.5px; color: var(--v2-ink-3); }
+}
+
+.v2vc-device-select-wrap {
+  position: relative;
+  width: 100%;
+
+  svg {
+    position: absolute;
+    top: 50%;
+    right: 12px;
+    width: 15px;
+    height: 15px;
+    transform: translateY(-50%);
+    color: var(--v2-ink-3);
+    pointer-events: none;
+  }
+}
+
+.v2vc-device-select {
+  width: 100%;
+  height: 36px;
+  padding: 0 34px 0 10px;
+  border: 1px solid var(--v2-line);
+  border-radius: 9px;
+  appearance: none;
+  background: var(--v2-bg-canvas);
+  color: var(--v2-ink-1);
+  font-size: 12.5px;
+  line-height: 36px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: wait;
+  }
 }
 
 .v2vc-sheet-row__inline {

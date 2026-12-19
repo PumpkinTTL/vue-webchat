@@ -381,8 +381,9 @@ function expand() {
           <p v-if="screenSharing" class="vc-share-status" role="status">正在共享你的屏幕</p>
           <p v-if="call.screenShareError" class="vc-share-status" role="status">{{ call.screenShareError }}</p>
 
-          <div v-if="call.state === 'active' && call.outputLabel" class="vc-devices">
-            {{ call.inputLabel || '默认麦克风' }} · {{ call.outputLabel }}
+          <div v-if="call.state === 'active' && (call.inputLabel || call.outputLabel)" class="vc-devices">
+            {{ call.inputLabel || (call.outputLabel ? '默认麦克风' : '') }}
+            <template v-if="call.outputLabel"> · {{ call.outputLabel }}</template>
           </div>
 
           <div v-if="call.errorMessage" class="vc-error" role="alert">
@@ -640,6 +641,23 @@ function expand() {
               </header>
               <div class="vc-sheet__body vc-settings">
                 <p class="vc-settings__hint">仅调整本次通话，设备不支持的选项由系统管理。</p>
+                <label class="vc-settings__row">
+                  <span class="vc-settings__label">
+                    <span>麦克风设备</span>
+                    <small>{{ call.inputLabel || '自动选择（优先耳机麦克风）' }}</small>
+                  </span>
+                  <select
+                    :value="call.selectedInputDeviceId"
+                    aria-label="麦克风设备"
+                    :disabled="call.inputBusy || call.processingBusy"
+                    @change="call.setInputDevice(($event.target as HTMLSelectElement).value)"
+                  >
+                    <option value="">自动选择（优先耳机）</option>
+                    <option v-for="device in call.inputDevices" :key="device.deviceId" :value="device.deviceId">
+                      {{ device.label }}
+                    </option>
+                  </select>
+                </label>
                 <label v-for="control in captureControls" :key="control.key" class="vc-settings__row">
                   <span class="vc-settings__label">
                     <span>{{ control.label }}</span>
@@ -648,7 +666,7 @@ function expand() {
                   <select
                     :value="call.captureModes[control.key]"
                     :aria-label="control.label"
-                    :disabled="call.processingBusy || !call.canAdjustCapture(control.key)"
+                    :disabled="call.processingBusy || call.inputBusy || !call.canAdjustCapture(control.key)"
                     @change="changeCapture(control.key, $event)"
                   >
                     <option value="default">设备默认</option>
@@ -686,7 +704,9 @@ function expand() {
                   <output>{{ Math.round(call.sidetoneVolume * 100) }}%</output>
                 </label>
                 <p class="vc-settings__hint">iPhone/iPad 建议使用有线耳机；蓝牙耳机的额外延迟由设备和系统决定。</p>
-                <p v-if="call.processingBusy" class="vc-settings__hint" role="status">正在调整声音…</p>
+                <p v-if="call.processingBusy || call.inputBusy" class="vc-settings__hint" role="status">
+                  {{ call.inputBusy ? '正在切换麦克风…' : '正在调整声音…' }}
+                </p>
                 <p v-if="call.processingError" class="vc-settings__error" role="status">{{ call.processingError }}</p>
               </div>
             </section>
