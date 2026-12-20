@@ -1,9 +1,20 @@
 {
   "versions": [
     {
-      "version": "2.3.7",
+      "version": "2.3.8",
       "date": "2026-12-19",
       "isCurrent": true,
+      "features": {
+        "优化": [
+          "<strong>原画屏幕共享</strong> - 默认以原画和 60 FPS 为目标，保留手动选择，按采集分辨率匹配视频码率",
+          "<strong>共享流畅度</strong> - 根据实际发送情况调整画质和帧率，网络恢复后自动回升，并为通话和共享声音预留带宽"
+        ]
+      }
+    },
+    {
+      "version": "2.3.7",
+      "date": "2026-12-19",
+      "isCurrent": false,
       "features": {
         "优化": [
           "<strong>通话连接</strong> - 增加获取公网地址的备用服务，连接失败时显示具体卡在哪一步"
