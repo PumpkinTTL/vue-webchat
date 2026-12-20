@@ -81,6 +81,41 @@
             </section>
           </div>
 
+          <!-- 3. 加密状态 -->
+          <div class="v2-info-group">
+            <div class="v2-info-label">隐私与加密</div>
+            <section class="v2-info-card">
+              <div class="v2-info-row">
+                <span class="v2-info-ic is-sage" aria-hidden="true">🔒</span>
+                <span class="v2-info-row__label">消息加密</span>
+                <span class="v2-info-val" :class="{ 'is-sage': encryptionStatus?.enabled }">
+                  {{ encryptionStatus?.enabled ? '已生效' : '登录后初始化' }}
+                </span>
+              </div>
+              <div class="v2-info-row is-with-sub">
+                <span class="v2-info-ic" aria-hidden="true">◇</span>
+                <div class="v2-info-row__text">
+                  <span class="v2-info-row__label">加密引擎</span>
+                  <span class="v2-info-row__sub">{{ encryptionStatus?.engine || 'AES-256-GCM + P-256 ECDH' }}</span>
+                </div>
+              </div>
+              <div class="v2-info-row is-with-sub">
+                <span class="v2-info-ic" aria-hidden="true">⇄</span>
+                <div class="v2-info-row__text">
+                  <span class="v2-info-row__label">语音与屏幕共享</span>
+                  <span class="v2-info-row__sub">{{ encryptionStatus?.media_engine || 'WebRTC DTLS-SRTP' }} · P2P 优先</span>
+                </div>
+              </div>
+              <div v-if="encryptionStatus?.fingerprint" class="v2-info-row is-with-sub">
+                <span class="v2-info-ic" aria-hidden="true">#</span>
+                <div class="v2-info-row__text">
+                  <span class="v2-info-row__label">当前密钥指纹</span>
+                  <span class="v2-info-row__sub tabular">{{ encryptionStatus.fingerprint }}</span>
+                </div>
+              </div>
+            </section>
+          </div>
+
           <!-- 3. 常用功能 -->
           <div class="v2-info-group">
             <div class="v2-info-label">房间功能</div>
@@ -276,6 +311,12 @@ const props = withDefaults(
     isOwner?: boolean
     messageStats?: DeletedMessageStats
     intimacyInfo?: IntimacyInfo | null
+    encryptionStatus?: {
+      enabled?: boolean
+      engine?: string
+      media_engine?: string
+      fingerprint?: string | null
+    } | null
   }>(),
   {
     totalUsers: 0,
@@ -293,7 +334,8 @@ const props = withDefaults(
       legacy: 0,
       other_deleted: 0
     }),
-    intimacyInfo: null
+    intimacyInfo: null,
+    encryptionStatus: null
   }
 )
 

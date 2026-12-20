@@ -37,6 +37,7 @@ export interface ChatMessage {
   message_id: number
   message_type: 'text' | 'image' | 'voice' | 'video' | 'file' | 'audio'
   content: string
+  encryption?: { version?: number; key_version?: number; algorithm?: string }
   // 视频消息
   video_url?: string
   video_thumbnail?: string
@@ -340,6 +341,7 @@ export interface MessageResponse {
   from_nickname: string
   from_avatar: string
   content: string
+  encryption?: { version?: number; key_version?: number; algorithm?: string }
   time: string
   create_time?: string
   // 视频消息

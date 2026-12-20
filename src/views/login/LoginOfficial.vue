@@ -202,6 +202,7 @@ import {
   getLoginCredentials,
   clearLoginCredentials
 } from '@/utils/storage'
+import { initializeAccountEncryption } from '@/utils/accountEncryption'
 
 const router = useRouter()
 
@@ -283,6 +284,9 @@ const handleLogin = async () => {
       }
 
       saveUserInfo(userInfo)
+      await initializeAccountEncryption(userInfo.id, formState.password).catch(error => {
+        console.warn('[Encryption] 账号密钥初始化失败，消息暂保持兼容模式', error)
+      })
 
       if (formState.rememberMe) {
         saveLoginCredentials({

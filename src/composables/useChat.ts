@@ -124,6 +124,7 @@ export function useChat() {
     message_id: number
     message_type: 'text' | 'image' | 'voice' | 'video' | 'file' | 'audio'
     content: string
+    encryption?: { version?: number; key_version?: number; algorithm?: string }
     video_url?: string
     video_thumbnail?: string
     video_duration?: number

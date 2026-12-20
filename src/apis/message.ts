@@ -173,14 +173,15 @@ export function getMissingMessageIds(roomId: number, messageIds: number[]) {
 /**
  * 发送文本消息
  */
-export function sendTextMessage(roomId: number, content: string, replyTo?: number) {
+export function sendTextMessage(roomId: number, content: string, replyTo?: number, encryption?: Record<string, unknown>) {
   return request<SendMessageResponse>({
     url: '/message/sendText',
     method: 'post',
     data: {
       room_id: roomId,
       content,
-      reply_to: replyTo
+      reply_to: replyTo,
+      encryption
     }
   })
 }

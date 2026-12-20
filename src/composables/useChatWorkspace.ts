@@ -20,6 +20,7 @@ import { KARAOKE_ENABLED } from '@/config/features'
 import { audioSessionType, requestMicStream, restoreAudioSession } from '@/utils/audioSession'
 import { reportMicDiagnostic } from '@/utils/micDiagnostics'
 import { parseMessageTime } from '@/utils/messageTimeline'
+import { decryptRoomText, encryptRoomText } from '@/utils/roomEncryption'
 import type { ChatMessageItem } from '@/store/chat'
 import type { AppTabKey } from '@/types/appShell'
 
@@ -612,7 +613,7 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
     })
   
     // 监听WebSocket消息，更新亲密度信息
-    wsStore.setOnMessage((data) => {
+    wsStore.setOnMessage(async (data) => {
       const messageRoomId = Number(data.room_id)
       const isCurrentRoomMessage = messageRoomId === Number(currentRoom.value?.id)
       if (isCurrentRoomMessage && chatStore.isMessageRemoved(data.message_id)) return
@@ -633,7 +634,8 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
           message.id == data.message_id || (message as any).realId == data.message_id
         )
         if (isCurrentRoomMessage) {
-          chatStore.handleWsMessage(data, wsStore.currentUserId)
+          const decrypted = await decryptRoomText(messageRoomId, data.content, data.encryption)
+          chatStore.handleWsMessage({ ...data, content: decrypted }, wsStore.currentUserId)
         }
         if (isFirstDelivery
           && !alreadyInCurrentRoom
@@ -954,6 +956,7 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
     if (workspaceDisposed || !pendingInitialRestore || restoreViewInProgress) return
     restoreViewInProgress = true
     pendingInitialRestore = false
+
     try {
       const savedRoomId = localStorage.getItem('currentRoomId')
       const savedTab = readSavedTab()
@@ -1157,6 +1160,7 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
           resyncState.initialized = true
         }
         const convertedMessages: ChatMessageItem[] = result.data.messages.map(mapApiMessage)
+        await decryptMappedMessages(roomId, convertedMessages)
   
         isMergingRemoteMessages = true
         try {
@@ -1216,7 +1220,7 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
     let msgType = msg.type
     if (msgType === 'normal' || msgType === 'reply') msgType = 'text'
   
-    return {
+    const result = {
       id: msg.id,
       roomId: Number(msg.room_id) || undefined,
       serverTime: typeof msg.time === 'string' ? msg.time : undefined,
@@ -1228,7 +1232,7 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
         ? { id: msg.sender.id, nickname: msg.sender.nickname || '未知用户', avatar: fix(msg.sender.avatar) }
         : undefined,
       username: msg.sender?.nickname,
-      status: msg.isOwn ? ((msg.read_count || 0) > 0 ? 'read' : 'sent') : undefined,
+      status: msg.isOwn ? ((msg.read_count || 0) > 0 ? 'read' : 'sent') as ChatMessageItem['status'] : undefined,
       readCount: msg.read_count || 0,
       isRead: msg.is_read === true,
       readUserIds: Array.isArray(msg.read_users)
@@ -1252,6 +1256,18 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
       edited: msg.edited || false,
       editedAt: msg.edited_at
     }
+    if (msg.encryption) (result as any).encryption = msg.encryption
+    return result
+  }
+
+  const decryptMappedMessages = async (roomId: number, list: ChatMessageItem[]) => {
+    await Promise.all(list.map(async item => {
+      const encrypted = (item as any).encryption
+      if (item.type === 'text' && encrypted) {
+        item.text = await decryptRoomText(roomId, item.text, encrypted)
+        item.content = item.text
+      }
+    }))
   }
   
   // 轻量刷新房间列表（不改动当前选中房间，仅用于更新未读数等）
@@ -2190,6 +2206,10 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
   
     // 保存引用信息（发送后清除）
     const currentReplyTo = replyToMessage.value
+    const encryptedText = await encryptRoomText(currentRoom.value.id, text).catch(error => {
+      console.warn('[Encryption] 文本消息加密失败，使用兼容模式发送', error)
+      return null
+    })
   
     // 先添加到本地消息列表（显示发送中状态）
     const tempId = Date.now()
@@ -2236,8 +2256,9 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
       // 通过 HTTP API 发送消息（带引用参数）
       const result = await sendTextMessage(
         currentRoom.value.id,
-        text,
-        currentReplyTo ? Number(currentReplyTo.id) : undefined
+        encryptedText?.content || text,
+        currentReplyTo ? Number(currentReplyTo.id) : undefined,
+        encryptedText?.encryption
       )
   
       if (result.code === 0 && result.data) {
@@ -2264,7 +2285,8 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
         broadcastMessage({
           message_id: Number(result.data.id),
           message_type: 'text',
-          content: text,
+          content: encryptedText?.content || text,
+          encryption: encryptedText?.encryption,
           reply_to: currentReplyTo ? {
             message_id: Number(currentReplyTo.id),
             // 使用与后端一致的预览文本：图片/视频/文件显示 [图片]/[视频]/[文件]，避免把 URL 当正文

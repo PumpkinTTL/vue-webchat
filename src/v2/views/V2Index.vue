@@ -252,6 +252,7 @@
           :is-owner="isCurrentRoomOwner"
           :message-stats="deletedStats"
           :intimacy-info="intimacyStore.currentIntimacy"
+          :encryption-status="encryptionStatus"
           @voice-call="handleAttachVoiceCall"
           @open-history="handleOpenHistory"
           @open-notes="openNotesFromInfo"
@@ -497,6 +498,8 @@
 import '@/v2/styles/v2-theme.scss'
 import { computed, ref, watch } from 'vue'
 import { getRoomUserCount } from '@/apis/room'
+import { getRoomEncryption } from '@/apis/encryption'
+import { ensureRoomEncryptionKey } from '@/utils/roomEncryption'
 import { useChatWorkspace } from '@/composables/useChatWorkspace'
 import { useV2Accent } from '@/v2/composables/useV2Accent'
 import V2Modal from '@/v2/components/base/V2Modal.vue'
@@ -623,6 +626,23 @@ const {
 const showRoomInfoPanel = ref(false)
 const showMessageManager = ref(false)
 const showMemberManager = ref(false)
+const encryptionStatus = ref<any>(null)
+
+watch(
+  () => currentRoom.value?.id,
+  async roomId => {
+    encryptionStatus.value = null
+    if (!roomId) return
+    try {
+      await ensureRoomEncryptionKey(Number(roomId))
+      const result = await getRoomEncryption(Number(roomId))
+      encryptionStatus.value = result.code === 0 ? result.data || null : null
+    } catch {
+      encryptionStatus.value = null
+    }
+  },
+  { immediate: true },
+)
 
 const isCurrentRoomOwner = computed(() => {
   const ownerId = Number(currentRoom.value?.owner_id || 0)
