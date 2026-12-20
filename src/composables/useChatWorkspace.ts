@@ -2207,9 +2207,13 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
     // 保存引用信息（发送后清除）
     const currentReplyTo = replyToMessage.value
     const encryptedText = await encryptRoomText(currentRoom.value.id, text).catch(error => {
-      console.warn('[Encryption] 文本消息加密失败，使用兼容模式发送', error)
+      console.warn('[Encryption] 文本消息加密失败，已拦截发送', error)
       return null
     })
+    if (!encryptedText) {
+      message.error('消息加密尚未生效，请先刷新房间或重新登录后再发送')
+      return
+    }
   
     // 先添加到本地消息列表（显示发送中状态）
     const tempId = Date.now()

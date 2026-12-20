@@ -86,28 +86,45 @@
             <div class="v2-info-label">隐私与加密</div>
             <section class="v2-info-card">
               <div class="v2-info-row">
-                <span class="v2-info-ic is-sage" aria-hidden="true">🔒</span>
+                <span class="v2-info-ic is-sage" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="4" y="10" width="16" height="11" rx="2" />
+                    <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+                  </svg>
+                </span>
                 <span class="v2-info-row__label">消息加密</span>
                 <span class="v2-info-val" :class="{ 'is-sage': encryptionStatus?.enabled }">
-                  {{ encryptionStatus?.enabled ? '已生效' : '登录后初始化' }}
+                  {{ encryptionStatus?.enabled ? '已生效' : '未生效，暂不能发送' }}
                 </span>
               </div>
               <div class="v2-info-row is-with-sub">
-                <span class="v2-info-ic" aria-hidden="true">◇</span>
+                <span class="v2-info-ic" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="8" /><path d="M12 4v16M4 12h16" />
+                  </svg>
+                </span>
                 <div class="v2-info-row__text">
                   <span class="v2-info-row__label">加密引擎</span>
                   <span class="v2-info-row__sub">{{ encryptionStatus?.engine || 'AES-256-GCM + P-256 ECDH' }}</span>
                 </div>
               </div>
               <div class="v2-info-row is-with-sub">
-                <span class="v2-info-ic" aria-hidden="true">⇄</span>
+                <span class="v2-info-ic" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 7h16M4 12h16M4 17h16" />
+                  </svg>
+                </span>
                 <div class="v2-info-row__text">
                   <span class="v2-info-row__label">语音与屏幕共享</span>
                   <span class="v2-info-row__sub">{{ encryptionStatus?.media_engine || 'WebRTC DTLS-SRTP' }} · P2P 优先</span>
                 </div>
               </div>
               <div v-if="encryptionStatus?.fingerprint" class="v2-info-row is-with-sub">
-                <span class="v2-info-ic" aria-hidden="true">#</span>
+                <span class="v2-info-ic" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 4h16v16H4zM8 8h8v8H8z" />
+                  </svg>
+                </span>
                 <div class="v2-info-row__text">
                   <span class="v2-info-row__label">当前密钥指纹</span>
                   <span class="v2-info-row__sub tabular">{{ encryptionStatus.fingerprint }}</span>
