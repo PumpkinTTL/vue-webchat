@@ -34,6 +34,7 @@
       <div class="v2-notes__body">
         <!-- 新建表单 -->
         <form v-if="editing" class="v2-notes-form" @submit.prevent="saveNote">
+          <strong class="v2-notes-form__title">{{ editingNoteId ? '编辑笔记' : '新建笔记' }}</strong>
           <label class="v2-field">
             <span>标题</span>
             <input v-model="draft.title" required maxlength="120" placeholder="给笔记起个标题" :disabled="saving" />
@@ -50,7 +51,7 @@
           <p v-if="saveError" class="v2-notes__err" role="alert">{{ saveError }}</p>
 
           <div class="v2-notes-form__actions">
-            <button type="button" class="v2-btn-ghost" :disabled="saving" @click="editing = false">取消</button>
+            <button type="button" class="v2-btn-ghost" :disabled="saving" @click="cancelEdit">取消</button>
             <button type="submit" class="v2-btn-primary" :disabled="saving">
               {{ saving ? '保存中…' : '保存笔记' }}
             </button>
@@ -74,7 +75,15 @@
         <!-- 笔记卡片列表 -->
         <ul v-if="notes.length" class="v2-notes__list">
           <li v-for="note in notes" :key="note.id" class="v2-note-card">
-            <h4 class="v2-note-card__title">{{ note.title }}</h4>
+            <div class="v2-note-card__head">
+              <h4 class="v2-note-card__title">{{ note.title }}</h4>
+              <button
+                v-if="note.author_id === currentUserId"
+                type="button"
+                class="v2-note-card__edit"
+                @click="beginEdit(note)"
+              >编辑</button>
+            </div>
             <p class="v2-note-card__content">{{ note.content }}</p>
             <div class="v2-note-card__meta tabular">
               <span>{{ note.author_name || '房间成员' }} · {{ note.created_at.slice(0, 16) }}</span>
@@ -121,8 +130,9 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { createRoomNote, getRoomNotes } from '@/apis/room'
+import { createRoomNote, getRoomNotes, updateRoomNote } from '@/apis/room'
 import type { RoomNote } from '@/apis/room'
+import { getUserInfo } from '@/utils/storage'
 
 const props = defineProps<{ open: boolean; roomId: number }>()
 const emit = defineEmits<{ 'update:open': [open: boolean] }>()
@@ -131,6 +141,8 @@ const notes = ref<RoomNote[]>([])
 const nextPage = ref<number | null>(null)
 const draft = reactive({ title: '', content: '', link: '' })
 const editing = ref(false)
+const editingNoteId = ref<number | null>(null)
+const currentUserId = Number(getUserInfo()?.id || 0)
 const loading = ref(false)
 const saving = ref(false)
 const canWrite = ref(false)
@@ -193,7 +205,9 @@ async function saveNote() {
 
   saving.value = true
   try {
-    const result = await createRoomNote(props.roomId, { title, content, link })
+    const result = editingNoteId.value
+      ? await updateRoomNote(props.roomId, editingNoteId.value, { title, content, link })
+      : await createRoomNote(props.roomId, { title, content, link })
     if (disposed) return
     if (result.code !== 0) {
       saveError.value = result.msg || '保存失败，请重试'
@@ -202,12 +216,28 @@ async function saveNote() {
     }
     Object.assign(draft, { title: '', content: '', link: '' })
     editing.value = false
+    editingNoteId.value = null
     if (props.open) await loadNotes()
   } catch {
     saveError.value = '保存失败，请重试'
   } finally {
     saving.value = false
   }
+}
+
+function beginEdit(note: RoomNote) {
+  if (note.author_id !== currentUserId) return
+  editingNoteId.value = note.id
+  Object.assign(draft, { title: note.title, content: note.content, link: note.link || '' })
+  saveError.value = ''
+  editing.value = true
+}
+
+function cancelEdit() {
+  editing.value = false
+  editingNoteId.value = null
+  Object.assign(draft, { title: '', content: '', link: '' })
+  saveError.value = ''
 }
 
 watch(
@@ -218,6 +248,7 @@ watch(
       notes.value = []
       nextPage.value = null
       editing.value = false
+      editingNoteId.value = null
       void loadNotes()
     } else {
       pendingLoad?.abort()
@@ -332,6 +363,11 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 
+.v2-notes-form__title {
+  font-size: 13px;
+  color: var(--v2-ink-1);
+}
+
 .v2-field {
   display: flex;
   flex-direction: column;
@@ -443,7 +479,7 @@ onBeforeUnmount(() => {
 }
 
 .v2-note-card__title {
-  margin: 0 0 6px;
+  margin: 0;
   font-family: var(--v2-font-serif);
   font-size: 14px;
   font-weight: 600;
@@ -461,6 +497,24 @@ onBeforeUnmount(() => {
     background: var(--v2-rose);
     flex-shrink: 0;
   }
+}
+
+.v2-note-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.v2-note-card__edit {
+  border: 0;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--v2-accent-ink);
+  font-size: 11px;
+  cursor: pointer;
 }
 
 .v2-note-card__content {

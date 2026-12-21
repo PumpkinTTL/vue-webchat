@@ -86,17 +86,42 @@
             <div class="v2-info-label">隐私与加密</div>
             <section class="v2-info-card">
               <div class="v2-info-row">
-                <span class="v2-info-ic is-sage" aria-hidden="true">
+                <span class="v2-info-ic" :class="encryptionStatus?.enabled ? 'is-sage' : 'is-rose'" aria-hidden="true">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                     <rect x="4" y="10" width="16" height="11" rx="2" />
                     <path d="M8 10V7a4 4 0 0 1 8 0v3" />
                   </svg>
                 </span>
                 <span class="v2-info-row__label">消息加密</span>
-                <span class="v2-info-val" :class="{ 'is-sage': encryptionStatus?.enabled }">
-                  {{ encryptionStatus?.enabled ? '已生效' : '未生效，暂不能发送' }}
+                <span class="v2-info-val" :class="{ 'is-sage': encryptionStatus?.enabled, 'is-danger': !encryptionStatus?.enabled }">
+                  {{
+                    encryptionStatus?.enabled
+                      ? '已生效'
+                      : encryptionStatus?.state === 'locked'
+                        ? '待解锁'
+                        : encryptionStatus?.state === 'waiting'
+                          ? '等待成员密钥'
+                        : encryptionStatus?.state === 'error'
+                          ? '未生效，暂不能发送'
+                          : '初始化中'
+                  }}
                 </span>
               </div>
+              <button
+                v-if="!encryptionStatus?.enabled"
+                type="button"
+                class="v2-info-row is-btn v2-encryption-repair"
+                :disabled="encryptionRepairing"
+                @click="emit('repair-encryption')"
+              >
+                <span class="v2-info-ic" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M20 11a8 8 0 1 0 1 4" /><path d="M20 4v7h-7" />
+                  </svg>
+                </span>
+                <span class="v2-info-row__label">{{ encryptionRepairing ? '正在修复加密…' : '重新获取密钥' }}</span>
+                <span class="v2-info-val is-danger">{{ encryptionRepairing ? '' : '自愈' }}</span>
+              </button>
               <div class="v2-info-row is-with-sub">
                 <span class="v2-info-ic" aria-hidden="true">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -328,8 +353,10 @@ const props = withDefaults(
     isOwner?: boolean
     messageStats?: DeletedMessageStats
     intimacyInfo?: IntimacyInfo | null
+    encryptionRepairing?: boolean
     encryptionStatus?: {
       enabled?: boolean
+      state?: 'ready' | 'locked' | 'missing' | 'waiting' | 'error'
       engine?: string
       media_engine?: string
       fingerprint?: string | null
@@ -352,7 +379,8 @@ const props = withDefaults(
       other_deleted: 0
     }),
     intimacyInfo: null,
-    encryptionStatus: null
+    encryptionStatus: null,
+    encryptionRepairing: false
   }
 )
 
@@ -366,6 +394,7 @@ const emit = defineEmits<{
   'toggle-private': []
   'open-message-manager': []
   'open-member-manager': []
+  'repair-encryption': []
   'leave-room': [room: any]
 }>()
 
@@ -790,6 +819,10 @@ onBeforeUnmount(() => {
 
   &.is-sage {
     color: var(--v2-sage);
+  }
+
+  &.is-danger {
+    color: var(--v2-rose);
   }
 }
 

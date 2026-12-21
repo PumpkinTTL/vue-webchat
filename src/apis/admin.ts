@@ -1,5 +1,5 @@
 import axios from 'axios'
-import request from '@/utils/request'
+import request, { keepSessionAlive } from '@/utils/request'
 import { getUserInfo } from '@/utils/storage'
 import type { MessageDeleteSource } from '@/types/messageDeletion'
 
@@ -54,6 +54,21 @@ export interface AdminEvent {
   id: number; admin_id: number; action: string; target_type: string; target_id: string | number
   payload: unknown; ip: string; create_time: AdminTime
 }
+export interface AdminBackupSettings {
+  enabled: boolean; interval_minutes: number; retention_count: number
+  next_run_at: AdminTime; last_run_at: AdminTime
+  last_status: string | null; last_error: string | null; encryption_configured: boolean
+}
+export interface AdminBackupJob {
+  id: number; trigger_type: string; status: string; requested_by: number | null; attempts: number
+  file_name: string | null; object_url: string | null; size_bytes: number | null
+  sha256: string | null; plain_sha256: string | null; key_version: number | null; stats: unknown
+  verified_at: AdminTime; started_at: AdminTime; finished_at: AdminTime
+  error_message: string | null; create_time: AdminTime; verified: boolean; retained: boolean
+}
+export interface AdminBackupPage extends AdminPage<AdminBackupJob> {
+  settings: AdminBackupSettings; retention_count: number
+}
 interface Envelope<T> { code: number; msg: string; data: T }
 export type AdminMutationResult = { affected?: number } | null
 
@@ -72,6 +87,7 @@ export class AdminApiError extends Error {
 // 管理接口自己处理 HTTP 错误，避免 session 探测触发全局提示、清登录或跳转。
 // 保留现有 axios JSON 转换；记录 HTTP 状态，因为 request 的响应拦截器只返回 body。
 async function adminRequest<T>(url: string, method: 'get' | 'post', payload?: object): Promise<T> {
+  await keepSessionAlive()
   const token = getUserInfo()?.token
   let status = 0
   const transforms = axios.defaults.transformResponse
@@ -127,4 +143,9 @@ export const adminApi = {
   deleteRoom: (id: number, confirmId: number) =>
     adminRequest<AdminMutationResult>(`/rooms/${id}/delete`, 'post', { confirm_id: confirmId }),
   events: (params: PageQuery) => adminRequest<AdminPage<AdminEvent>>('/events', 'get', params),
+  backups: (params: PageQuery) => adminRequest<AdminBackupPage>('/backups', 'get', params),
+  runBackup: () => adminRequest<{ id: number; status: string; trigger_type: string; created_at: string }>('/backups/run', 'post'),
+  saveBackupSettings: (data: { enabled: boolean; interval_minutes: number; retention_count: number }) =>
+    adminRequest<AdminBackupSettings>('/backups/settings', 'post', data),
+  verifyBackup: (id: number) => adminRequest<{ id: number; verified: boolean; verified_at: string; sha256: string }>(`/backups/${id}/verify`, 'post'),
 }

@@ -170,6 +170,14 @@ export function getMissingMessageIds(roomId: number, messageIds: number[]) {
   })
 }
 
+export function migrateEncryptedMessages(roomId: number, messages: Array<{ id: number | string; content: string; encryption: Record<string, unknown> }>) {
+  return request<{ code: number; data?: { updated: number }; msg?: string }>({
+    url: '/message/migrateEncrypted',
+    method: 'post',
+    data: { room_id: roomId, messages }
+  })
+}
+
 /**
  * 发送文本消息
  */

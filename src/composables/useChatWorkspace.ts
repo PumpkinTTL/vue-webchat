@@ -1,5 +1,4 @@
 import { ref, reactive, computed, nextTick, watch, onMounted, onUnmounted } from 'vue'
-import { message as antMessage, Modal as AntModal } from 'ant-design-vue'
 import { v2Confirm, v2Toast } from '@/v2/composables/useV2Feedback'
 import { getUserRooms, createRoom, joinRoom, leaveRoom, getRoomUserCount, toggleRoomLock as toggleRoomLockApi, toggleRoomPrivate as toggleRoomPrivateApi, clearRoomMessages, restoreRoomMessages, getDeletedMessagesCount } from '@/apis/room'
 import { getMessageList, getMissingMessageIds, getUnreadCount, sendTextMessage, sendImageMessage, sendVideoMessage, sendAudioMessage, sendFileMessage, editMessage, type MessageCursor, type MessageListResponse } from '@/apis/message'
@@ -40,33 +39,30 @@ export interface ChatInputBarExpose {
 
 let workspaceInstanceSequence = 0
 
-export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
-  const isV2 = options?.ui === 'v2'
+export function useChatWorkspace() {
   const workspaceInstanceId = ++workspaceInstanceSequence
   let workspaceDisposed = false
-  const message = isV2 ? v2Toast : antMessage
-  const Modal = isV2
-    ? {
-        confirm: async (cfg: {
-          title: string
-          content: string
-          okText?: string
-          cancelText?: string
-          okType?: string
-          centered?: boolean
-          onOk?: () => any
-        }) => {
-          const ok = await v2Confirm({
-            title: cfg.title,
-            content: cfg.content,
-            okText: cfg.okText,
-            cancelText: cfg.cancelText,
-            danger: cfg.okType === 'danger'
-          })
-          if (ok) await cfg.onOk?.()
-        }
-      }
-    : AntModal
+  const message = v2Toast
+  const Modal = {
+    confirm: async (cfg: {
+      title: string
+      content: string
+      okText?: string
+      cancelText?: string
+      okType?: string
+      centered?: boolean
+      onOk?: () => any
+    }) => {
+      const ok = await v2Confirm({
+        title: cfg.title,
+        content: cfg.content,
+        okText: cfg.okText,
+        cancelText: cfg.cancelText,
+        danger: cfg.okType === 'danger'
+      })
+      if (ok) await cfg.onOk?.()
+    }
+  }
 
   // 使用用户 store
   const userStore = useUserStore()
@@ -537,7 +533,7 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
             const editSeq = chatStore.currentEditSequence()
             const result = await getMessageList(data.room_id, 1, 100)
             if (result.code === 0 && state === messageResyncState && data.room_id === currentRoom.value?.id) {
-              mergeIncomingMessages(result.data.messages, editSeq)
+              await mergeIncomingMessages(result.data.messages, Number(data.room_id), editSeq)
               void reconcileRoomUnread(data.room_id)
             }
             void updateDeletedCount()
@@ -1263,7 +1259,7 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
   const decryptMappedMessages = async (roomId: number, list: ChatMessageItem[]) => {
     await Promise.all(list.map(async item => {
       const encrypted = (item as any).encryption
-      if (item.type === 'text' && encrypted) {
+      if (encrypted && typeof item.text === 'string' && item.text.startsWith('e2ee:v1:')) {
         item.text = await decryptRoomText(roomId, item.text, encrypted)
         item.content = item.text
       }
@@ -1295,14 +1291,16 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
   }
   
   // 把服务端消息并入本地（按 id 去重，保持时间顺序）
-  const mergeIncomingMessages = (list: any[], snapshotEditSeq = 0) => {
+  const mergeIncomingMessages = async (list: any[], roomId: number, snapshotEditSeq = 0) => {
+    const mappedMessages = list.map(mapApiMessage)
+    await decryptMappedMessages(roomId, mappedMessages)
+    const decryptedList = mappedMessages
     const additions: ChatMessageItem[] = []
     const seenIds = new Set<string>()
-    for (const raw of list) {
-      const key = String(raw.id)
+    for (const mapped of decryptedList) {
+      const key = String(mapped.id)
       if (seenIds.has(key) || chatStore.isMessageRemoved(key)) continue
       seenIds.add(key)
-      const mapped = mapApiMessage(raw)
       const current = findLocalMessage(key)
       if (current) {
         mergeMessageSnapshot(current, mapped, snapshotEditSeq)
@@ -1430,7 +1428,8 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
 
         const { messages: batch, has_more: hasMore } = result.data
         const bounds = messagePageBounds(batch)
-        mergeIncomingMessages(batch, snapshotEditSeq)
+        await mergeIncomingMessages(batch, roomId, snapshotEditSeq)
+        if (!isCurrent()) return
         if (gap) {
           if (bounds && hasMore && (!gap.through || compareMessageCursors(bounds.oldest, gap.through) > 0)) {
             gap.cursor = bounds.oldest
@@ -1525,6 +1524,8 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
       if (!isCurrent()) return
       if (result.code === 0 && result.data) {
         const convertedMessages: ChatMessageItem[] = result.data.messages.map(mapApiMessage)
+        await decryptMappedMessages(roomId, convertedMessages)
+        if (!isCurrent()) return
   
         currentPage.value += 1
         isMergingRemoteMessages = true
@@ -1596,9 +1597,7 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
         params.password = createRoomForm.password.trim()
       }
 
-      if (isV2) {
-        params.private = createRoomForm.private ? 1 : 0
-      }
+      params.private = createRoomForm.private ? 1 : 0
   
       const result = await createRoom(params)
       if (result.code === 0) {
@@ -1761,8 +1760,8 @@ export function useChatWorkspace(options?: { ui?: 'v1' | 'v2' }) {
       console.error('获取房间人数失败:', error)
     }
   
-    // 加载亲密度信息（仅私密房间）- 必须在 WebSocket 加入之前加载
-    if (room.private === 1) {
+    // 只有确认房间有两名有效成员时才加载亲密度，避免成员尚未恢复时制造 400 错误。
+    if (room.private === 1 && Number(currentRoom.value.totalUsers || 0) === 2) {
       await intimacyStore.loadIntimacyInfo(roomId)
     } else {
       intimacyStore.clearIntimacy()

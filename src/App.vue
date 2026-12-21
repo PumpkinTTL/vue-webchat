@@ -1,8 +1,7 @@
 <template>
   <a-config-provider :theme="themeConfig">
     <router-view />
-    <V2VoiceCallModal v-if="route.name === 'HomeV2'" />
-    <VoiceCallModal v-else ui="v1" />
+    <V2VoiceCallModal v-if="route.name !== 'Login'" />
   </a-config-provider>
 </template>
 
@@ -11,7 +10,6 @@ import { computed, onMounted, onUnmounted, watch } from 'vue'
 import { theme } from 'ant-design-vue'
 import { useRoute } from 'vue-router'
 import { useDarkMode } from '@/composables/useDarkMode'
-import VoiceCallModal from '@/components/index/VoiceCallModal.vue'
 import V2VoiceCallModal from '@/v2/components/V2VoiceCallModal.vue'
 import { getCallSnapshot, useVoiceCallStore } from '@/store/voiceCall'
 import { useWebSocketStore } from '@/store/websocket'
@@ -34,7 +32,7 @@ onMounted(() => {
   window.addEventListener('storage', handleStorageChange)
 
   const snapshot = getCallSnapshot()
-  if (snapshot && route.name !== 'Home' && route.name !== 'HomeV2' && route.name !== 'Login') {
+  if (snapshot && route.name !== 'HomeV2' && route.name !== 'Login') {
     websocket.connect()
     websocket.joinRoom(snapshot.roomId)
   }
@@ -45,7 +43,7 @@ onUnmounted(() => {
 })
 
 watch(() => call.isBusy, busy => {
-  if (!busy && route.name !== 'Home' && route.name !== 'HomeV2') websocket.disconnect()
+  if (!busy && route.name !== 'HomeV2') websocket.disconnect()
 })
 </script>
 

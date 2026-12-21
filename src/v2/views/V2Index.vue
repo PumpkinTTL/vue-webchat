@@ -253,6 +253,7 @@
           :message-stats="deletedStats"
           :intimacy-info="intimacyStore.currentIntimacy"
           :encryption-status="encryptionStatus"
+          :encryption-repairing="encryptionRepairing"
           @voice-call="handleAttachVoiceCall"
           @open-history="handleOpenHistory"
           @open-notes="openNotesFromInfo"
@@ -261,6 +262,7 @@
           @toggle-private="handleTogglePrivate"
           @open-message-manager="openMessageManagerFromInfo"
           @open-member-manager="openMemberManagerFromInfo"
+          @repair-encryption="repairEncryption"
           @leave-room="handleLeaveRoomAction"
         />
 
@@ -309,12 +311,11 @@
       @change="switchTab"
     />
 
-    <ListenPill variant="v2" />
+    <ListenPill />
 
     <KaraokeRoom
       v-if="KARAOKE_ENABLED && karaokeStore.roomOpen"
       :room-name="currentRoom?.name || 'K歌房'"
-      ui="v2"
       @close="karaokeStore.exitRoom()"
     />
 
@@ -496,10 +497,11 @@
 
 <script setup lang="ts">
 import '@/v2/styles/v2-theme.scss'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getRoomUserCount } from '@/apis/room'
-import { getRoomEncryption } from '@/apis/encryption'
-import { ensureRoomEncryptionKey } from '@/utils/roomEncryption'
+import { clearRoomEncryptionCache, ensureRoomEncryptionKey, getCachedRoomEncryptionBundle, migratePlaintextRoomMessages } from '@/utils/roomEncryption'
+import { getAccountEncryptionSession, initializeAccountEncryption, tryRestoreAccountEncryption } from '@/utils/accountEncryption'
+import { v2Toast } from '@/v2/composables/useV2Feedback'
 import { useChatWorkspace } from '@/composables/useChatWorkspace'
 import { useV2Accent } from '@/v2/composables/useV2Accent'
 import V2Modal from '@/v2/components/base/V2Modal.vue'
@@ -621,28 +623,103 @@ const {
   handleCloseIntimacyPanel,
   handleToggleIntimacyPanel,
   KARAOKE_ENABLED,
-} = useChatWorkspace({ ui: 'v2' })
+} = useChatWorkspace()
 
 const showRoomInfoPanel = ref(false)
 const showMessageManager = ref(false)
 const showMemberManager = ref(false)
 const encryptionStatus = ref<any>(null)
+const encryptionRepairing = ref(false)
+let encryptionRequestId = 0
+let encryptionRefreshTimer: ReturnType<typeof setInterval> | null = null
+
+const refreshEncryptionStatus = async (roomId: number, repair = false, refresh = false) => {
+  const requestId = ++encryptionRequestId
+  encryptionStatus.value = { enabled: false, state: 'locked' }
+  const userId = Number(userStore.userInfo?.id || 0)
+  if (!userId) return
+  if (repair) clearRoomEncryptionCache(roomId)
+  if (!getAccountEncryptionSession()) await tryRestoreAccountEncryption(userId)
+  try {
+    const localKey = await ensureRoomEncryptionKey(roomId, { repair, refresh: refresh || repair })
+    if (requestId !== encryptionRequestId) return
+    const data = getCachedRoomEncryptionBundle(roomId, userId)
+    const ready = Boolean(data?.enabled && localKey?.canEncrypt)
+    encryptionStatus.value = data
+      ? {
+          ...data,
+          enabled: ready,
+          state: ready
+            ? 'ready'
+            : data.missing_member_ids?.length
+              ? 'waiting'
+              : (getAccountEncryptionSession() ? 'error' : 'locked')
+        }
+      : { enabled: false, state: 'missing' }
+  } catch {
+    if (requestId === encryptionRequestId) encryptionStatus.value = { enabled: false, state: 'error' }
+  }
+}
 
 watch(
   () => currentRoom.value?.id,
   async roomId => {
     encryptionStatus.value = null
     if (!roomId) return
-    try {
-      await ensureRoomEncryptionKey(Number(roomId))
-      const result = await getRoomEncryption(Number(roomId))
-      encryptionStatus.value = result.code === 0 ? result.data || null : null
-    } catch {
-      encryptionStatus.value = null
-    }
+    await refreshEncryptionStatus(Number(roomId))
   },
   { immediate: true },
 )
+
+const startEncryptionRefresh = () => {
+  if (encryptionRefreshTimer) clearInterval(encryptionRefreshTimer)
+  encryptionRefreshTimer = setInterval(() => {
+    const roomId = Number(currentRoom.value?.id || 0)
+    if (roomId && !encryptionStatus.value?.enabled) void refreshEncryptionStatus(roomId, false, true)
+  }, 5000)
+}
+
+onMounted(async () => {
+  startEncryptionRefresh()
+  const roomId = Number(currentRoom.value?.id || 0)
+  if (roomId) await refreshEncryptionStatus(roomId)
+})
+
+onBeforeUnmount(() => {
+  if (encryptionRefreshTimer) clearInterval(encryptionRefreshTimer)
+  encryptionRefreshTimer = null
+})
+
+const repairEncryption = async () => {
+  const roomId = Number(currentRoom.value?.id || 0)
+  const userId = Number(userStore.userInfo?.id || 0)
+  if (!roomId || !userId || encryptionRepairing.value) return
+  if (!getAccountEncryptionSession()) {
+    const password = window.prompt('请输入当前登录密码以恢复消息加密')
+    if (!password) return
+    try {
+      await initializeAccountEncryption(userId, password)
+    } catch {
+      v2Toast.error('密码校验失败，无法恢复加密')
+      return
+    }
+  }
+  encryptionRepairing.value = true
+  try {
+    await refreshEncryptionStatus(roomId, true)
+    if (encryptionStatus.value?.enabled) {
+      const migrated = (userStore.isAdmin || isCurrentRoomOwner.value)
+        ? await migratePlaintextRoomMessages(roomId)
+        : 0
+      v2Toast.success(migrated > 0 ? `消息加密已恢复，已迁移 ${migrated} 条历史文本` : '消息加密已恢复')
+    } else v2Toast.error('当前成员密钥不完整，暂不能发送消息')
+  } catch (error) {
+    console.error('[Encryption] 房间自愈失败', error)
+    v2Toast.error('加密已尝试恢复，但历史消息迁移未完成')
+  } finally {
+    encryptionRepairing.value = false
+  }
+}
 
 const isCurrentRoomOwner = computed(() => {
   const ownerId = Number(currentRoom.value?.owner_id || 0)

@@ -1,9 +1,38 @@
 {
   "versions": [
     {
+      "version": "2.4.0",
+      "date": "2026-12-20",
+      "isCurrent": true,
+      "features": {
+        "新增": [
+          "<strong>双人笔记编辑</strong> - 可直接编辑自己创建的标题、正文和链接",
+          "<strong>消息加密自愈</strong> - 单人在线也能初始化房间密钥，成员密钥就绪后自动补齐信封"
+        ],
+        "安全": [
+          "<strong>JWT 登录凭证</strong> - 使用签名 JWT 验证身份，临近过期时自动续期并同步 HttpOnly Cookie"
+        ],
+        "优化": [
+          "<strong>V2 默认界面</strong> - 移除 V1 路由、页面和旧通话界面入口"
+        ]
+      }
+    },
+    {
+      "version": "2.3.9",
+      "date": "2026-12-19",
+      "isCurrent": false,
+      "features": {
+        "安全与稳定": [
+          "<strong>消息加密自愈</strong> - 登录态恢复时自动解锁账号密钥，房间详情显示真实生效状态，支持一键重新获取密钥",
+          "<strong>历史文本迁移</strong> - 使用当前房间密钥在浏览器端分批加密历史文本并幂等回写，保留旧密钥版本用于读取历史记录",
+          "<strong>房间实时状态</strong> - WebSocket 作为实时主通道，断开后继续使用 HTTP 补偿同步"
+        ]
+      }
+    },
+    {
       "version": "2.3.8",
       "date": "2026-12-19",
-      "isCurrent": true,
+      "isCurrent": false,
       "features": {
         "优化": [
           "<strong>原画屏幕共享</strong> - 默认以原画和 60 FPS 为目标，保留手动选择，按采集分辨率匹配视频码率",

@@ -6,9 +6,10 @@ import { adminApi, AdminApiError } from '@/apis/admin'
 import type {
   AdminSession, AdminOverview, AdminPage, AdminMessage, AdminUser, AdminToken,
   AdminRoom, AdminRoomDetail, AdminEvent, AdminMutationResult, MessageAction, MessageDeleteSource, MessageQuery, TokenKind, TokenQuery,
+  AdminBackupSettings, AdminBackupJob,
 } from '@/apis/admin'
 
-type Tab = 'overview' | 'messages' | 'users' | 'rooms' | 'tokens' | 'events'
+type Tab = 'overview' | 'messages' | 'users' | 'rooms' | 'tokens' | 'events' | 'backups'
 interface Confirmation {
   title: string; description: string; note?: string; detail?: string
   danger?: boolean; required?: string; twoStep?: boolean; keepDetail?: boolean
@@ -18,6 +19,7 @@ const { isDarkMode, toggle: toggleTheme } = useDarkMode()
 const tabs: { key: Tab; label: string }[] = [
   { key: 'overview', label: '概览' }, { key: 'messages', label: '消息' }, { key: 'users', label: '用户' },
   { key: 'rooms', label: '房间' }, { key: 'tokens', label: 'Token' }, { key: 'events', label: '操作记录' },
+  { key: 'backups', label: '数据库备份' },
 ]
 const metrics: [keyof AdminOverview, string][] = [
   ['users', '用户'], ['rooms', '房间'], ['messages', '消息'], ['deleted_messages', '已删除消息'],
@@ -38,8 +40,11 @@ const users = ref<AdminUser[]>([])
 const rooms = ref<AdminRoom[]>([])
 const tokens = ref<AdminToken[]>([])
 const events = ref<AdminEvent[]>([])
+const backups = ref<AdminBackupJob[]>([])
+const backupSettings = ref<AdminBackupSettings | null>(null)
+const backupForm = reactive({ enabled: false, interval_minutes: 1440, retention_count: 14 })
 const page = ref(1), pageSize = ref(20), total = ref(0)
-const loading = ref(false), busy = ref(false), loadError = ref(''), notice = ref('')
+const loading = ref(false), busy = ref(false), loadError = ref(''), backupError = ref(''), notice = ref('')
 const selected = ref<number[]>([])
 const defaults = () => ({
   keyword: '', room_id: '', user_id: '', deleted_by: '', id: '', type: '', from: '', to: '',
@@ -95,6 +100,18 @@ function deleterLabel(row: AdminMessage) {
 function tokenState(value: string | number) {
   return ({ active: '有效', inactive: '失效', expired: '已到期', revoked: '已撤销', 1: '有效', 0: '失效' } as Record<string, string>)[String(value)] ?? String(value)
 }
+function backupStatus(value: string) {
+  return ({ pending: '等待调度', running: '执行中', success: '成功并已校验', failed: '失败' } as Record<string, string>)[value] ?? value
+}
+function backupTrigger(value: string) {
+  return ({ manual: '管理员手动', scheduled: '定时任务' } as Record<string, string>)[value] ?? value
+}
+function formatBytes(value: number | null) {
+  if (value === null || value === undefined) return '—'
+  if (value < 1024) return `${value} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+  return `${(value / 1024 / 1024).toFixed(2)} MB`
+}
 function messageType(value: string | number) {
   return ({ 1: '文本', 2: '图片', 3: '文件', 4: '系统', 5: '视频', 6: '音频' } as Record<string, string>)[String(value)] ?? '未知'
 }
@@ -111,11 +128,12 @@ function optionalId(value: string) {
 }
 function clearData() {
   overview.value = null; messages.value = []; users.value = []; rooms.value = []; tokens.value = []; events.value = []
+  backups.value = []; backupSettings.value = null
   selected.value = []; total.value = 0
 }
 function handleDenied(error: unknown) {
   if (!(error instanceof AdminApiError) || !error.forbidden) return false
-  auth.value = 'denied'; session.value = null; loading.value = false; notice.value = ''
+  auth.value = 'denied'; session.value = null; loading.value = false; notice.value = ''; backupError.value = ''
   detailMode.value = null; confirmation.value = null; ++listSeq; ++detailSeq; clearData()
   return true
 }
@@ -141,7 +159,7 @@ function acceptPage<T>(result: AdminPage<T>, target: Ref<T[]>, seq: number) {
 async function loadData() {
   if (auth.value !== 'allowed') return
   const seq = ++listSeq
-  loading.value = true; loadError.value = ''; clearData()
+  loading.value = true; loadError.value = ''; backupError.value = ''; clearData()
   const query = { page: page.value, page_size: pageSize.value }
   try {
     switch (tab.value) {
@@ -168,6 +186,19 @@ async function loadData() {
         acceptPage(await adminApi.tokens({ ...query, kind: filters.kind, user_id: optionalId(filters.user_id), state: filters.state }), tokens, seq)
         break
       case 'events': acceptPage(await adminApi.events(query), events, seq); break
+      case 'backups': {
+        const result = await adminApi.backups(query)
+        if (!alive || seq !== listSeq) break
+        backups.value = result.list; total.value = result.total; backupSettings.value = result.settings
+        Object.assign(backupForm, {
+          enabled: result.settings.enabled,
+          interval_minutes: result.settings.interval_minutes,
+          retention_count: result.settings.retention_count,
+        })
+        const last = Math.max(1, Math.ceil(result.total / pageSize.value))
+        if (page.value > last) page.value = last
+        break
+      }
     }
   } catch (error) {
     if (alive && seq === listSeq && !handleDenied(error)) loadError.value = errorText(error)
@@ -294,9 +325,45 @@ function deleteRoom() {
     note: '连带删除该房间的消息、已读、成员、亲密度、K 歌会话及录音记录，无法恢复。不删除用户、全局曲库与收藏，也不删除物理文件。数量为本次加载时的快照。',
     run: () => adminApi.deleteRoom(room.id, room.id) })
 }
+function saveBackupSettings() {
+  const data = {
+    enabled: backupForm.enabled,
+    interval_minutes: Number(backupForm.interval_minutes),
+    retention_count: Number(backupForm.retention_count),
+  }
+  if (!Number.isInteger(data.interval_minutes) || data.interval_minutes < 15 || data.interval_minutes > 43200) {
+    notice.value = ''; backupError.value = '备份周期必须是 15–43200 分钟的整数'; return
+  }
+  if (!Number.isInteger(data.retention_count) || data.retention_count < 1 || data.retention_count > 365) {
+    notice.value = ''; backupError.value = '保留数量必须是 1–365 的整数'; return
+  }
+  backupError.value = ''
+  ask({
+    title: '保存数据库备份设置',
+    description: `${data.enabled ? '启用' : '停用'}定时备份，每 ${data.interval_minutes} 分钟触发一次，保留最近 ${data.retention_count} 份为可恢复备份。`,
+    note: '备份先 gzip 压缩，再使用独立密钥加密后上传图床；服务器不保存明文数据库备份或备份密钥。超出保留数的记录只标记归档，不自动删除远端密文。',
+    run: async () => { await adminApi.saveBackupSettings(data); return null },
+  })
+}
+function runBackupNow() {
+  ask({
+    title: '立即创建加密备份',
+    description: '创建一份完整数据库备份任务：一致性导出、gzip 压缩、libsodium 加密、上传图床并回下载校验。',
+    note: '任务会进入后台队列，由独立 Workerman 调度进程执行，不阻塞当前聊天/通话进程；执行前必须已配置备份加密密钥。',
+    run: async () => { await adminApi.runBackup(); return null },
+  })
+}
+function verifyBackup(row: AdminBackupJob) {
+  ask({
+    title: '重新校验远端备份',
+    description: `下载备份 #${row.id} 的密文，核对 SHA-256，再解密和解压校验数据库明文摘要。`,
+    note: `${row.file_name || '备份文件'} · ${formatBytes(row.size_bytes)} · 需要当前版本对应的备份密钥可用。`,
+    run: async () => { await adminApi.verifyBackup(row.id); return null },
+  })
+}
 watch(filters, () => { page.value = 1; selected.value = []; notice.value = '' }, { flush: 'sync' })
 watch(pageSize, () => { page.value = 1; selected.value = [] }, { flush: 'sync' })
-watch(tab, () => { resetFilters(); closeDetail(); notice.value = '' }, { flush: 'sync' })
+watch(tab, () => { resetFilters(); closeDetail(); notice.value = ''; backupError.value = '' }, { flush: 'sync' })
 watch([tab, page, pageSize, filters], () => { void loadData() }, { deep: true })
 onMounted(checkSession)
 onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
@@ -320,7 +387,27 @@ onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
       <section class="admin-content" :aria-label="tabs.find(item => item.key === tab)?.label">
         <div class="section-head"><h2>{{ tabs.find(item => item.key === tab)?.label }}</h2><button class="btn" :disabled="loading || busy" @click="loadData">刷新</button></div>
         <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-        <form v-if="tab !== 'overview' && tab !== 'events'" @submit.prevent="loadData">
+        <section v-if="tab === 'backups'" class="backup-panel" aria-label="数据库备份设置">
+          <div class="backup-summary">
+            <div><span class="muted">加密密钥</span><strong :class="backupSettings?.encryption_configured ? 'backup-ok' : 'danger'">{{ backupSettings?.encryption_configured ? '已配置' : '未配置（禁止创建备份）' }}</strong></div>
+            <div><span class="muted">调度器</span><strong>Workerman 独立单实例</strong></div>
+            <div><span class="muted">上次结果</span><strong>{{ backupSettings?.last_status ? backupStatus(backupSettings.last_status) : '尚无' }}</strong></div>
+            <div><span class="muted">下次定时</span><strong>{{ time(backupSettings?.next_run_at ?? null) }}</strong></div>
+          </div>
+          <p v-if="backupSettings?.last_error" class="danger" role="alert">最近错误：{{ backupSettings.last_error }}</p>
+          <p v-if="backupError" class="danger" role="alert">{{ backupError }}</p>
+          <form class="filters" @submit.prevent="saveBackupSettings">
+            <fieldset class="filters" :disabled="busy || loading || !backupSettings">
+              <label class="check"><input v-model="backupForm.enabled" type="checkbox" />启用定时备份</label>
+              <label class="field">周期（分钟）<input v-model.number="backupForm.interval_minutes" type="number" min="15" max="43200" step="1" required /></label>
+              <label class="field">保留最近份数<input v-model.number="backupForm.retention_count" type="number" min="1" max="365" step="1" required /></label>
+              <button class="btn primary" type="submit" :disabled="busy || loading || !backupSettings">保存设置</button>
+              <button class="btn" type="button" :disabled="busy || loading || !backupSettings?.encryption_configured" @click="runBackupNow">立即执行一次</button>
+            </fieldset>
+          </form>
+          <p class="hint muted">备份内容为 gzip 压缩后的数据库 SQL，再经 libsodium secretstream 加密上传图床；链接公开但只有密文。密钥只保存在受保护环境变量/文件中，不写入数据库、不返回浏览器。超过保留数的旧任务只标记为“已超出保留数”，不会自动删除远端密文。</p>
+        </section>
+        <form v-if="tab !== 'overview' && tab !== 'events' && tab !== 'backups'" @submit.prevent="loadData">
           <fieldset class="filters" :disabled="busy">
             <label v-if="tab !== 'tokens'" class="field keyword">关键词<input v-model="filters.keyword" type="search" placeholder="搜索关键词" /></label>
             <label v-if="tab === 'messages'" class="field">房间 ID<input v-model="filters.room_id" inputmode="numeric" placeholder="全部房间" /></label>
@@ -400,6 +487,17 @@ onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
           <table v-else-if="tab === 'events'">
             <thead><tr><th>ID / 管理员</th><th>操作</th><th>目标类型 / ID</th><th>IP</th><th>时间</th><th>详情</th></tr></thead>
             <tbody><tr v-for="row in events" :key="row.id"><td>{{ row.id }}<small>管理员 {{ row.admin_id }}</small></td><td>{{ row.action }}</td><td>{{ row.target_type }}<small>{{ row.target_id }}</small></td><td>{{ row.ip || '—' }}</td><td>{{ time(row.create_time) }}</td><td><button class="btn" :disabled="busy" @click="detailEvent = row; detailMode = 'event'">查看记录</button></td></tr></tbody>
+          </table>
+          <table v-else-if="tab === 'backups'">
+            <thead><tr><th>ID / 状态</th><th>触发方式</th><th>文件 / 大小</th><th>校验与保留</th><th>时间</th><th>操作</th></tr></thead>
+            <tbody><tr v-for="row in backups" :key="row.id">
+              <td>{{ row.id }}<small :class="{ danger: row.status === 'failed' }">{{ backupStatus(row.status) }}</small><small v-if="row.error_message" class="danger">{{ row.error_message }}</small></td>
+              <td>{{ backupTrigger(row.trigger_type) }}<small v-if="row.requested_by">管理员 {{ row.requested_by }}</small><small v-else>自动调度</small></td>
+              <td><span class="clip">{{ row.file_name || '—' }}</span><small>{{ formatBytes(row.size_bytes) }}</small></td>
+              <td><span :class="row.verified ? 'backup-ok' : 'muted'">{{ row.verified ? '三层校验通过' : '未校验' }}</span><small v-if="row.sha256" class="clip" :title="row.sha256">密文 {{ row.sha256.slice(0, 12) }}…</small><small v-if="row.status === 'success'">{{ row.retained ? '保留范围内' : '已超出保留数（远端未删）' }} · 密钥 v{{ row.key_version ?? '—' }}</small></td>
+              <td>{{ time(row.create_time) }}<small v-if="row.finished_at">完成 {{ time(row.finished_at) }}</small><small v-if="row.verified_at">校验 {{ time(row.verified_at) }}</small></td>
+              <td><div class="actions"><a v-if="row.object_url" class="btn" :href="row.object_url" target="_blank" rel="noopener noreferrer">打开密文</a><button v-if="row.status === 'success'" class="btn" :disabled="busy || loading" @click="verifyBackup(row)">重新校验</button></div></td>
+            </tr></tbody>
           </table>
         </div>
         <footer v-if="tab !== 'overview'" class="pagination" aria-label="分页">
@@ -503,6 +601,10 @@ onUnmounted(() => { alive = false; ++listSeq; ++sessionSeq; ++detailSeq })
 .bulk-bar { padding-bottom: $spacing-md; .muted { flex-shrink: 1; } }
 .hint, .notice { margin: $spacing-sm 0 $spacing-md; }
 .notice { color: var(--admin-accent); font-size: $font-size-sm; }
+.backup-panel { margin-bottom: $spacing-lg; padding: $spacing-md; border: 1px solid var(--admin-border); border-radius: $border-radius-base; background: var(--admin-elevated); }
+.backup-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: $spacing-sm; margin-bottom: $spacing-md; > div { display: flex; flex-direction: column; gap: $spacing-xs; } strong { font-size: $font-size-sm; } }
+.backup-ok { color: $success-color; }
+.backup-panel .filters { margin-bottom: 0; align-items: center; .field { max-width: 180px; } .check { margin-right: $spacing-sm; } }
 .page-state { padding: $spacing-2xl $spacing-md; text-align: center; p { margin: $spacing-sm 0; } }
 .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--admin-line); }
 .metric { display: flex; flex-direction: column; gap: $spacing-sm; padding: $spacing-lg $spacing-md; border-bottom: 1px solid var(--admin-line); strong { font-size: $font-size-2xl; font-weight: $font-weight-medium; } }
@@ -547,6 +649,8 @@ td small { display: block; } .clip { display: block; max-width: $app-side-width;
   .filters .field { max-width: none; } .filters .keyword { flex-basis: 100%; }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metric { padding: $spacing-md $spacing-sm; } .counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .backup-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .backup-panel .filters .field { max-width: none; }
   .pagination > span { flex-basis: 100%; } .page-size { margin-right: auto; }
   .admin-page :deep(.ant-modal-close) { width: $control-height-touch; height: $control-height-touch; }
 }

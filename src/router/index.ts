@@ -23,15 +23,6 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
-    path: '/v1',
-    name: 'Home',
-    component: () => import('@/views/Index.vue'),
-    meta: {
-      title: '经典聊天 V1',
-      requiresAuth: true
-    }
-  },
-  {
     path: '/admin',
     name: 'Admin',
     component: () => import('@/views/Admin.vue'),

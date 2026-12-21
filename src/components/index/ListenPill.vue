@@ -3,8 +3,8 @@
   <Transition name="lp-pop">
     <div
       v-if="active"
-      class="lp-pill"
-      :class="{ 'lp-pill--expanded': expanded, 'lp-pill--v2': variant === 'v2' }"
+      class="lp-pill lp-pill--v2"
+      :class="{ 'lp-pill--expanded': expanded }"
     >
       <!-- 尾部隐藏的音频宿主（真正播放的元素） -->
       <audio
@@ -60,7 +60,6 @@
               </svg>
             </span>
             <input
-              v-if="variant === 'v2'"
               class="lp-volume__native"
               type="range"
               min="0"
@@ -70,23 +69,12 @@
               aria-label="一起听音量"
               @input="onVolumeInput"
             />
-            <a-slider
-              v-else
-              class="lp-volume__slider"
-              :value="volume"
-              :min="0"
-              :max="1"
-              :step="0.01"
-              :tooltip-open="false"
-              @change="onVolume"
-            />
           </div>
           <div class="lp-status">
             <span class="lp-dot"></span>
             <span>{{ partnerName }} 同步中</span>
           </div>
-          <button v-if="variant === 'v2'" type="button" class="lp-exit" @click="exit">退出一起听</button>
-          <a-button v-else block danger size="small" @click="exit">退出一起听</a-button>
+          <button type="button" class="lp-exit" @click="exit">退出一起听</button>
         </div>
       </Transition>
     </div>
@@ -96,8 +84,6 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useListenStore } from '@/store/listen'
-
-withDefaults(defineProps<{ variant?: 'v1' | 'v2' }>(), { variant: 'v1' })
 
 const listenStore = useListenStore()
 

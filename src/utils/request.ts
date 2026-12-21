@@ -29,9 +29,19 @@ function needsRenewal(user: UserInfo) {
 function rememberExpiry(response: AxiosResponse) {
   const token = renewalRequests.get(response.config)
   const remaining = Number(response.headers['x-token-remaining'])
-  if (!token || !Number.isFinite(remaining) || remaining <= 0) return
+  if (!token) return
   const user = getUserInfo()
   if (user?.token !== token) return
+
+  const newToken = String(response.headers['x-new-token'] || '')
+  if (newToken && newToken.split('.').length === 3) {
+    const newDeadline = Number.isFinite(remaining) && remaining > 0
+      ? Date.now() + remaining * 1000
+      : user.tokenDeadline
+    saveUserInfo({ ...user, token: newToken, tokenDeadline: newDeadline })
+    return
+  }
+  if (!Number.isFinite(remaining) || remaining <= 0) return
 
   const tokenDeadline = Date.now() + remaining * 1000
   saveUserInfo({ ...user, tokenDeadline: Math.max(user.tokenDeadline || 0, tokenDeadline) })

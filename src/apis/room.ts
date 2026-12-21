@@ -66,6 +66,10 @@ export function createRoomNote(roomId: number, data: RoomNoteDraft) {
   return request<{ code: number; msg?: string }>({ url: `/room/${roomId}/notes`, method: 'post', data })
 }
 
+export function updateRoomNote(roomId: number, noteId: number, data: RoomNoteDraft) {
+  return request<{ code: number; msg?: string }>({ url: `/room/${roomId}/notes/${noteId}`, method: 'put', data })
+}
+
 /**
  * 获取房间列表
  */

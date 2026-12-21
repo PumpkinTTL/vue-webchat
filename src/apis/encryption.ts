@@ -15,12 +15,18 @@ export interface RoomEncryptionBundle {
   media_engine: string
   enabled: boolean
   members: Array<{ user_id: number; protocol: string; public_key: JsonWebKey; key_version: number }>
+  member_ids?: number[]
+  ready_member_ids?: number[]
+  missing_member_ids?: number[]
   room_key: {
     version: number
     sender_user_id: number
     sender_public_key: JsonWebKey
     envelopes: Record<string, { iv: string; ciphertext: string }>
+    envelope_member_ids?: number[]
+    complete?: boolean
   } | null
+  room_keys?: Array<NonNullable<RoomEncryptionBundle['room_key']>>
   fingerprint?: string | null
 }
 
@@ -39,6 +45,10 @@ export function saveAccountEncryptionKey(data: {
   })
 }
 
+export function getAccountEncryptionKeyVersions() {
+  return request<{ code: number; data: AccountEncryptionKey[] }>({ url: '/user/encryption/keys', method: 'get' })
+}
+
 export function getRoomEncryption(roomId: number) {
   return request<{ code: number; data?: RoomEncryptionBundle; msg?: string }>({
     url: `/room/${roomId}/encryption`, method: 'get'
@@ -50,7 +60,7 @@ export function saveRoomEncryption(roomId: number, data: {
   sender_public_key: JsonWebKey
   envelopes: Record<string, { iv: string; ciphertext: string }>
 }) {
-  return request<{ code: number; data?: { version: number }; msg?: string }>({
+  return request<{ code: number; data?: { version: number; created?: boolean }; msg?: string }>({
     url: `/room/${roomId}/encryption`, method: 'post', data
   })
 }

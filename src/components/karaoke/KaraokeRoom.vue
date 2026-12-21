@@ -14,7 +14,6 @@ import type { ReverbPreset } from '@/audio/reverbIR'
 
 interface Props {
   roomName?: string
-  ui?: 'v1' | 'v2'
 }
 
 defineProps<Props>()
@@ -329,7 +328,7 @@ async function sendBarrage() {
 <template>
   <Teleport to="body">
     <Transition name="k-room-fade">
-      <div v-if="roomOpen" class="k-room" :class="{ 'v2-root': ui === 'v2' }">
+      <div v-if="roomOpen" class="k-room v2-root">
         <div class="k-room__panel">
           <header class="k-top">
             <button class="k-back" @click="emit('close')">
