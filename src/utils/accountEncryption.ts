@@ -1,17 +1,9 @@
-import { getAccountEncryptionKey, getAccountEncryptionKeyVersions, saveAccountEncryptionKey, type AccountEncryptionKey } from '@/apis/encryption'
+import { getAccountEncryptionKey, getAccountEncryptionKeyVersions, type AccountEncryptionKey } from '@/apis/encryption'
 import { getLoginCredentials } from '@/utils/storage'
 
 const KDF_ITERATIONS = 310_000
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let text = ''
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    text += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
-  }
-  return btoa(text)
-}
 
 function base64ToBytes(value: string): Uint8Array {
   const text = atob(value)
@@ -29,14 +21,6 @@ async function derivePasswordKey(password: string, salt: Uint8Array): Promise<Cr
     false,
     ['encrypt', 'decrypt'],
   )
-}
-
-async function protectPrivateKey(privateKey: JsonWebKey, password: string, salt: Uint8Array) {
-  const iv = crypto.getRandomValues(new Uint8Array(12))
-  const key = await derivePasswordKey(password, salt)
-  const plaintext = textEncoder.encode(JSON.stringify(privateKey))
-  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext)
-  return `${bytesToBase64(iv)}.${bytesToBase64(new Uint8Array(ciphertext))}`
 }
 
 async function unlockPrivateKey(wrapped: string, password: string, salt: Uint8Array): Promise<JsonWebKey> {
@@ -66,23 +50,16 @@ export function getAccountEncryptionSession() {
   return session
 }
 
-export async function initializeAccountEncryption(userId: number, password: string): Promise<AccountEncryptionSession> {
+/**
+ * 仅为旧版 e2ee:v1 历史消息解锁已存在的账号私钥。
+ * 新消息由服务端 AES-256-GCM 静态加密，不再生成或上传浏览器端密钥。
+ */
+export async function initializeAccountEncryption(userId: number, password: string): Promise<AccountEncryptionSession | null> {
   if (!password) throw new Error('账号密码不能为空')
   if (session?.userId === userId) return session
   const existing = await getAccountEncryptionKey()
-  let record = existing.data
-  if (!record) {
-    const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveKey', 'deriveBits']) as CryptoKeyPair
-    const publicKey = await crypto.subtle.exportKey('jwk', pair.publicKey)
-    const privateJwk = await crypto.subtle.exportKey('jwk', pair.privateKey)
-    const salt = crypto.getRandomValues(new Uint8Array(16))
-    const wrapped = await protectPrivateKey(privateJwk, password, salt)
-    const saved = await saveAccountEncryptionKey({
-      public_key: publicKey, salt: bytesToBase64(salt), wrapped_private_key: wrapped, key_version: 1
-    })
-    if (saved.code !== 0 || !saved.data) throw new Error(saved.msg || '账号加密密钥初始化失败')
-    record = saved.data
-  }
+  const record = existing.data
+  if (!record) return null
   const privateJwk = await unlockPrivateKey(record.wrapped_private_key, password, base64ToBytes(record.salt))
   const privateKey = await crypto.subtle.importKey('jwk', privateJwk, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveKey', 'deriveBits'])
   const versionsResult = await getAccountEncryptionKeyVersions().catch(() => ({ code: 1, data: [] as AccountEncryptionKey[] }))

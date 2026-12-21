@@ -19,7 +19,7 @@ import { KARAOKE_ENABLED } from '@/config/features'
 import { audioSessionType, requestMicStream, restoreAudioSession } from '@/utils/audioSession'
 import { reportMicDiagnostic } from '@/utils/micDiagnostics'
 import { parseMessageTime } from '@/utils/messageTimeline'
-import { decryptRoomText, encryptRoomText } from '@/utils/roomEncryption'
+import { assertServerMessageEncryption, decryptRoomTextResult } from '@/utils/roomEncryption'
 import type { ChatMessageItem } from '@/store/chat'
 import type { AppTabKey } from '@/types/appShell'
 
@@ -630,8 +630,12 @@ export function useChatWorkspace() {
           message.id == data.message_id || (message as any).realId == data.message_id
         )
         if (isCurrentRoomMessage) {
-          const decrypted = await decryptRoomText(messageRoomId, data.content, data.encryption)
-          chatStore.handleWsMessage({ ...data, content: decrypted }, wsStore.currentUserId)
+          const decrypted = await decryptRoomTextResult(messageRoomId, data.content, data.encryption)
+          chatStore.handleWsMessage({
+            ...data,
+            content: decrypted.text,
+            decryption_failed: decrypted.failed
+          }, wsStore.currentUserId)
         }
         if (isFirstDelivery
           && !alreadyInCurrentRoom
@@ -1222,6 +1226,7 @@ export function useChatWorkspace() {
       serverTime: typeof msg.time === 'string' ? msg.time : undefined,
       type: msgType as any,
       text: msg.text,
+      decryptionFailed: false,
       time: parseMessageTime(msg.time) ?? new Date(),
       isOwn: msg.isOwn,
       sender: msg.sender
@@ -1259,9 +1264,11 @@ export function useChatWorkspace() {
   const decryptMappedMessages = async (roomId: number, list: ChatMessageItem[]) => {
     await Promise.all(list.map(async item => {
       const encrypted = (item as any).encryption
-      if (encrypted && typeof item.text === 'string' && item.text.startsWith('e2ee:v1:')) {
-        item.text = await decryptRoomText(roomId, item.text, encrypted)
+      if (typeof item.text === 'string' && item.text.startsWith('e2ee:v1:')) {
+        const decrypted = await decryptRoomTextResult(roomId, item.text, encrypted)
+        item.text = decrypted.text
         item.content = item.text
+        item.decryptionFailed = decrypted.failed
       }
     }))
   }
@@ -2191,6 +2198,15 @@ export function useChatWorkspace() {
   }
   
   // ==================== 消息发送 ====================
+
+  const canWriteServerEncryptedMessage = async (roomId: number) => {
+    try {
+      await assertServerMessageEncryption(roomId)
+      return true
+    } catch {
+      return false
+    }
+  }
   
   const handleSendMessage = async (text: string) => {
     if (!currentRoom.value?.id) {
@@ -2205,12 +2221,11 @@ export function useChatWorkspace() {
   
     // 保存引用信息（发送后清除）
     const currentReplyTo = replyToMessage.value
-    const encryptedText = await encryptRoomText(currentRoom.value.id, text).catch(error => {
-      console.warn('[Encryption] 文本消息加密失败，已拦截发送', error)
-      return null
-    })
-    if (!encryptedText) {
-      message.error('消息加密尚未生效，请先刷新房间或重新登录后再发送')
+    try {
+      await assertServerMessageEncryption(currentRoom.value.id)
+    } catch (error) {
+      console.warn('[Encryption] 服务端消息加密未就绪，已拦截发送', error)
+      message.error('消息加密尚未生效，暂时不能发送')
       return
     }
   
@@ -2259,9 +2274,8 @@ export function useChatWorkspace() {
       // 通过 HTTP API 发送消息（带引用参数）
       const result = await sendTextMessage(
         currentRoom.value.id,
-        encryptedText?.content || text,
-        currentReplyTo ? Number(currentReplyTo.id) : undefined,
-        encryptedText?.encryption
+        text,
+        currentReplyTo ? Number(currentReplyTo.id) : undefined
       )
   
       if (result.code === 0 && result.data) {
@@ -2288,8 +2302,7 @@ export function useChatWorkspace() {
         broadcastMessage({
           message_id: Number(result.data.id),
           message_type: 'text',
-          content: encryptedText?.content || text,
-          encryption: encryptedText?.encryption,
+          content: text,
           reply_to: currentReplyTo ? {
             message_id: Number(currentReplyTo.id),
             // 使用与后端一致的预览文本：图片/视频/文件显示 [图片]/[视频]/[文件]，避免把 URL 当正文
@@ -2320,6 +2333,10 @@ export function useChatWorkspace() {
   const handleSendImage = async (file: File) => {
     if (!currentRoom.value?.id) {
       message.warning('请先选择房间')
+      return
+    }
+    if (!await canWriteServerEncryptedMessage(currentRoom.value.id)) {
+      message.error('消息加密尚未生效，暂时不能发送')
       return
     }
   
@@ -2483,6 +2500,10 @@ export function useChatWorkspace() {
       message.warning('请先选择房间')
       return
     }
+    if (!await canWriteServerEncryptedMessage(currentRoom.value.id)) {
+      message.error('消息加密尚未生效，暂时不能发送')
+      return
+    }
   
     // 生成临时消息ID
     const tempId = `temp_${Date.now()}`
@@ -2644,6 +2665,10 @@ export function useChatWorkspace() {
   const handleSendAudio = async (file: File, recordedDuration = 0) => {
     if (!currentRoom.value?.id) {
       message.warning('请先选择房间')
+      return
+    }
+    if (!await canWriteServerEncryptedMessage(currentRoom.value.id)) {
+      message.error('消息加密尚未生效，暂时不能发送')
       return
     }
   
@@ -2813,6 +2838,10 @@ export function useChatWorkspace() {
   const handleSendFile = async (file: File) => {
     if (!currentRoom.value?.id) {
       message.warning('请先选择房间')
+      return
+    }
+    if (!await canWriteServerEncryptedMessage(currentRoom.value.id)) {
+      message.error('消息加密尚未生效，暂时不能发送')
       return
     }
   
@@ -3332,6 +3361,10 @@ export function useChatWorkspace() {
   
   // 回复消息
   const handleReplyMessage = (msg: any) => {
+    if (msg?.decryptionFailed) {
+      message.warning('这条旧版加密消息尚未解密，不能引用')
+      return
+    }
     replyToMessage.value = {
       id: msg.id,
       type: msg.type,
@@ -3398,6 +3431,14 @@ export function useChatWorkspace() {
   }
   
   const submitEditMessage = async () => {
+    const target = chatStore.messages.find(m =>
+      m.id === editMessageForm.messageId || (m as any).realId === editMessageForm.messageId
+    )
+    if (target?.decryptionFailed) {
+      message.error('旧版加密消息尚未解密，不能直接编辑；请先迁移旧消息')
+      resetEditMessageForm()
+      return
+    }
     if (!editMessageForm.content.trim()) {
       message.warning('请输入消息内容')
       return

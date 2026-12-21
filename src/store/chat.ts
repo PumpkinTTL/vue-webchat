@@ -14,6 +14,7 @@ export interface ChatMessageItem {
   type: 'text' | 'image' | 'voice' | 'video' | 'file' | 'audio' | 'system'
   text: string
   content?: string
+  decryptionFailed?: boolean
   time: Date
   isOwn: boolean
   sender?: {
@@ -174,6 +175,7 @@ export const useChatStore = defineStore('chat', () => {
       roomId: data.room_id,
       type: data.message_type,
       text: data.content,
+      decryptionFailed: data.decryption_failed === true,
       time: serverTime ?? new Date(),
       serverTime: data.create_time,
       isOwn,

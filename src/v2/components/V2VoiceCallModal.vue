@@ -625,27 +625,14 @@
                         <span>麦克风设备</span>
                         <small>{{ call.inputLabel || '自动选择（优先耳机麦克风）' }}</small>
                       </div>
-                      <div class="v2vc-device-select-wrap">
-                        <select
-                          class="v2vc-device-select"
-                          :value="call.selectedInputDeviceId"
-                          :disabled="call.inputBusy || call.processingBusy"
-                          aria-label="麦克风设备"
-                          @change="call.setInputDevice(($event.target as HTMLSelectElement).value)"
-                        >
-                          <option value="">自动选择（优先耳机）</option>
-                          <option
-                            v-for="device in call.inputDevices"
-                            :key="device.deviceId"
-                            :value="device.deviceId"
-                          >
-                            {{ device.label }}
-                          </option>
-                        </select>
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                          <path d="m7 10 5 5 5-5" />
-                        </svg>
-                      </div>
+                      <V2Select
+                        class="v2vc-device-select"
+                        :model-value="call.selectedInputDeviceId"
+                        :options="inputDeviceOptions"
+                        :disabled="call.inputBusy || call.processingBusy"
+                        aria-label="麦克风设备"
+                        @update:model-value="call.setInputDevice(String($event))"
+                      />
                     </div>
 
                     <div v-if="call.remoteScreenStream" class="v2vc-sheet-row is-col">
@@ -804,9 +791,17 @@ import type { ScreenFrameRate, ScreenQuality } from '@/composables/useCallScreen
 import { useCallScreenFullscreen } from '@/composables/useCallScreenFullscreen'
 import { useV2Accent } from '@/v2/composables/useV2Accent'
 import V2Avatar from './base/V2Avatar.vue'
+import V2Select from './base/V2Select.vue'
 
 const { accent } = useV2Accent()
 const call = useVoiceCallStore()
+const inputDeviceOptions = computed(() => [
+  { label: '自动选择（优先耳机）', value: '', description: '插拔耳机会自动跟随系统切换' },
+  ...(call.inputDevices || []).map((device, index) => ({
+    label: device.label || `麦克风 ${index + 1}`,
+    value: device.deviceId,
+  })),
+])
 
 onMounted(() => {
   call.bindEvents()
@@ -2572,40 +2567,16 @@ function handleDeclineCall() {
   small { font-size: 11.5px; color: var(--v2-ink-3); }
 }
 
-.v2vc-device-select-wrap {
-  position: relative;
-  width: 100%;
-
-  svg {
-    position: absolute;
-    top: 50%;
-    right: 12px;
-    width: 15px;
-    height: 15px;
-    transform: translateY(-50%);
-    color: var(--v2-ink-3);
-    pointer-events: none;
-  }
-}
-
 .v2vc-device-select {
   width: 100%;
-  height: 36px;
-  padding: 0 34px 0 10px;
-  border: 1px solid var(--v2-line);
-  border-radius: 9px;
-  appearance: none;
-  background: var(--v2-bg-canvas);
-  color: var(--v2-ink-1);
-  font-size: 12.5px;
-  line-height: 36px;
-  text-overflow: ellipsis;
-  cursor: pointer;
-
-  &:disabled {
-    opacity: 0.55;
-    cursor: wait;
-  }
+  --v2-select-height: 36px;
+  --v2-select-radius: 9px;
+  --v2-select-bg: var(--v2-bg-canvas);
+  --v2-select-ink: var(--v2-ink-1);
+  --v2-select-border: var(--v2-line);
+  --v2-select-border-hover: var(--v2-line-strong);
+  --v2-select-icon: var(--v2-ink-3);
+  --v2-select-padding-x: 10px;
 }
 
 .v2vc-sheet-row__inline {

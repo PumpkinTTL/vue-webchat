@@ -52,7 +52,7 @@
                 :class="{ 'is-own': message.isOwn, 'is-below': menuBelow }"
                 @click.stop
               >
-                <button type="button" class="v2-msg-menu__btn" @click="handleReply">
+                <button v-if="!message.decryptionFailed" type="button" class="v2-msg-menu__btn" @click="handleReply">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
                     <polyline points="9 14 4 9 9 4" />
                     <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
@@ -413,8 +413,8 @@ const messageText = computed(() => props.message.text || props.message.content |
 const linkData = computed(() => separateTextAndUrls(messageText.value))
 const displayUrls = computed(() => linkData.value.urls)
 const hasLink = computed(() => displayUrls.value.length > 0)
-const canCopy = computed(() => props.message.type === 'text' || !!props.message.text || !!props.message.content)
-const canEdit = computed(() => props.message.isOwn && props.message.type === 'text')
+const canCopy = computed(() => !props.message.decryptionFailed && (props.message.type === 'text' || !!props.message.text || !!props.message.content))
+const canEdit = computed(() => !props.message.decryptionFailed && props.message.isOwn && props.message.type === 'text')
 
 const replyNickname = computed(() => props.message.replyTo?.nickname || '用户')
 const TYPE_MAP: Record<number | string, string> = {
@@ -458,13 +458,13 @@ const copyText = async (text: string, msg = '已复制') => {
   }
 }
 
-const handleReply = () => { closeMenu(); emit('reply', props.message) }
-const handleCopy = async () => { closeMenu(); await copyText(messageText.value) }
+const handleReply = () => { closeMenu(); if (!props.message.decryptionFailed) emit('reply', props.message) }
+const handleCopy = async () => { closeMenu(); if (!props.message.decryptionFailed) await copyText(messageText.value) }
 const handleCopyLink = async () => {
   closeMenu()
   if (displayUrls.value[0]) await copyText(displayUrls.value[0], '链接已复制')
 }
-const handleEdit = () => { closeMenu(); emit('edit', props.message.id, messageText.value) }
+const handleEdit = () => { closeMenu(); if (canEdit.value) emit('edit', props.message.id, messageText.value) }
 const handleBurn = () => { closeMenu(); emit('burn', props.message.id) }
 const handleVoiceCall = () => {
   closeMenu()

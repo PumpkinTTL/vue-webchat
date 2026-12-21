@@ -28,21 +28,18 @@ export interface RoomEncryptionBundle {
   } | null
   room_keys?: Array<NonNullable<RoomEncryptionBundle['room_key']>>
   fingerprint?: string | null
+  server_message_encryption?: {
+    enabled: boolean
+    state: 'ready' | 'missing'
+    protocol: string
+    engine: string
+    key_version: number | null
+    fingerprint: string | null
+  }
 }
 
 export function getAccountEncryptionKey() {
   return request<{ code: number; data: AccountEncryptionKey | null }>({ url: '/user/encryption/key', method: 'get' })
-}
-
-export function saveAccountEncryptionKey(data: {
-  public_key: JsonWebKey
-  salt: string
-  wrapped_private_key: string
-  key_version: number
-}) {
-  return request<{ code: number; data?: AccountEncryptionKey; msg?: string }>({
-    url: '/user/encryption/key', method: 'post', data
-  })
 }
 
 export function getAccountEncryptionKeyVersions() {
@@ -52,15 +49,5 @@ export function getAccountEncryptionKeyVersions() {
 export function getRoomEncryption(roomId: number) {
   return request<{ code: number; data?: RoomEncryptionBundle; msg?: string }>({
     url: `/room/${roomId}/encryption`, method: 'get'
-  })
-}
-
-export function saveRoomEncryption(roomId: number, data: {
-  version: number
-  sender_public_key: JsonWebKey
-  envelopes: Record<string, { iv: string; ciphertext: string }>
-}) {
-  return request<{ code: number; data?: { version: number; created?: boolean }; msg?: string }>({
-    url: `/room/${roomId}/encryption`, method: 'post', data
   })
 }

@@ -283,7 +283,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
         forceReconnect(false)
       }, CONNECT_TIMEOUT_MS)
 
-      sock.onopen = () => {
+      sock.onopen = async () => {
         // 已被更新的连接取代 → 直接丢弃这个过期 socket
         if (ws.value !== sock) { try { sock.close() } catch { /* ignore */ } return }
 
@@ -297,11 +297,14 @@ export const useWebSocketStore = defineStore('websocket', () => {
         awaitingPong = false
         lastPongAt = Date.now()
 
-        // 自动认证
+        // Access JWT 临近/已经过期时，先通过 HttpOnly refresh Cookie 单例续签。
+        // WebSocket 认证只使用续签后的最新 access token，避免后台恢复后用旧 JWT 首连失败。
+        await keepSessionAlive()
+        if (ws.value !== sock || sock.readyState !== WebSocket.OPEN) return
+
         const token = getToken()
         if (token) {
           auth(token)
-          void keepSessionAlive()
         }
 
         // 启动心跳 watchdog

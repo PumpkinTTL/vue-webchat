@@ -254,7 +254,8 @@ const handleLogin = async () => {
     const clientIp = await getRealIpFromThirdParty()
     const requestData: any = {
       username: formState.username,
-      password: formState.password
+      password: formState.password,
+      remember: formState.rememberMe
     }
 
     if (clientIp) {

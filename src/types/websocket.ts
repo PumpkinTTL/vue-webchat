@@ -341,6 +341,7 @@ export interface MessageResponse {
   from_nickname: string
   from_avatar: string
   content: string
+  decryption_failed?: boolean
   encryption?: { version?: number; key_version?: number; algorithm?: string }
   time: string
   create_time?: string

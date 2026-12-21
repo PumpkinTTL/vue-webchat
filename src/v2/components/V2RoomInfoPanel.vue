@@ -96,14 +96,12 @@
                 <span class="v2-info-val" :class="{ 'is-sage': encryptionStatus?.enabled, 'is-danger': !encryptionStatus?.enabled }">
                   {{
                     encryptionStatus?.enabled
-                      ? '已生效'
-                      : encryptionStatus?.state === 'locked'
-                        ? '待解锁'
-                        : encryptionStatus?.state === 'waiting'
-                          ? '等待成员密钥'
-                        : encryptionStatus?.state === 'error'
+                      ? '已生效（服务端）'
+                      : encryptionStatus?.state === 'error'
+                        ? '状态异常，暂不能发送'
+                        : encryptionStatus?.state === 'missing'
                           ? '未生效，暂不能发送'
-                          : '初始化中'
+                          : '检查中'
                   }}
                 </span>
               </div>
@@ -119,8 +117,23 @@
                     <path d="M20 11a8 8 0 1 0 1 4" /><path d="M20 4v7h-7" />
                   </svg>
                 </span>
-                <span class="v2-info-row__label">{{ encryptionRepairing ? '正在修复加密…' : '重新获取密钥' }}</span>
-                <span class="v2-info-val is-danger">{{ encryptionRepairing ? '' : '自愈' }}</span>
+                <span class="v2-info-row__label">{{ encryptionRepairing ? '正在检查…' : '检查服务端配置' }}</span>
+                <span class="v2-info-val is-danger">{{ encryptionRepairing ? '' : '刷新' }}</span>
+              </button>
+              <button
+                v-else
+                type="button"
+                class="v2-info-row is-btn v2-encryption-repair"
+                :disabled="encryptionRepairing"
+                @click="emit('repair-encryption')"
+              >
+                <span class="v2-info-ic" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M20 11a8 8 0 1 0 1 4" /><path d="M20 4v7h-7" />
+                  </svg>
+                </span>
+                <span class="v2-info-row__label">{{ encryptionRepairing ? '正在迁移旧消息…' : '迁移我的旧版加密消息' }}</span>
+                <span class="v2-info-val">{{ encryptionRepairing ? '' : '仅本人旧密文' }}</span>
               </button>
               <div class="v2-info-row is-with-sub">
                 <span class="v2-info-ic" aria-hidden="true">
@@ -130,7 +143,7 @@
                 </span>
                 <div class="v2-info-row__text">
                   <span class="v2-info-row__label">加密引擎</span>
-                  <span class="v2-info-row__sub">{{ encryptionStatus?.engine || 'AES-256-GCM + P-256 ECDH' }}</span>
+                  <span class="v2-info-row__sub">{{ encryptionStatus?.engine || 'AES-256-GCM（服务端静态加密）' }}</span>
                 </div>
               </div>
               <div class="v2-info-row is-with-sub">

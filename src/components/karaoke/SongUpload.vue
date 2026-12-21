@@ -2,6 +2,7 @@
 import { ref, computed } from 'vue'
 import { message } from 'ant-design-vue'
 import { karaokeCreateSong } from '@/apis/karaoke'
+import V2Select from '@/v2/components/base/V2Select.vue'
 
 interface Props {
   visible: boolean
@@ -30,6 +31,12 @@ const form = ref({
   intro_end_ms: 0,
   source: '',
 })
+const languageOptions = [
+  { label: '中文', value: 'zh' },
+  { label: '英文', value: 'en' },
+  { label: '日文', value: 'ja' },
+  { label: '粤语', value: 'yue' },
+] as const
 
 const submitting = ref(false)
 const accompanimentInput = ref<HTMLInputElement>()
@@ -250,12 +257,13 @@ function close() {
                 </div>
                 <div class="up-field up-field--half">
                   <label class="up-field__label">语言</label>
-                  <select v-model="form.language" class="up-field__input">
-                    <option value="zh">中文</option>
-                    <option value="en">英文</option>
-                    <option value="ja">日文</option>
-                    <option value="yue">粤语</option>
-                  </select>
+                  <V2Select
+                    class="up-select"
+                    :model-value="form.language"
+                    :options="languageOptions"
+                    aria-label="语言"
+                    @update:model-value="form.language = String($event)"
+                  />
                 </div>
               </div>
 
@@ -567,6 +575,21 @@ function close() {
   }
 }
 
+.up-select {
+  --v2-select-height: 38px;
+  --v2-select-radius: $border-radius-base;
+  --v2-select-bg: $bg-color-page;
+  --v2-select-ink: $text-primary;
+  --v2-select-border: $border-base;
+  --v2-select-border-hover: $primary-color;
+  --v2-select-focus: $primary-color;
+  --v2-select-focus-ring: rgba(103, 137, 90, 0.14);
+  --v2-select-placeholder: $text-placeholder;
+  --v2-select-icon: $text-tertiary;
+  --v2-select-padding-x: $spacing-md;
+  --v2-select-font-size: $font-size-sm;
+}
+
 .up-field__hint {
   font-size: 11px;
   color: $text-placeholder;
@@ -739,6 +762,15 @@ function close() {
     &:focus {
       background: $bg-color-elevated-dark;
     }
+  }
+
+  .up-select {
+    --v2-select-bg: $bg-color-page-dark;
+    --v2-select-ink: $text-primary-dark;
+    --v2-select-border: $border-base-dark;
+    --v2-select-border-hover: $primary-color;
+    --v2-select-icon: $text-tertiary-dark;
+    --v2-select-placeholder: $text-placeholder-dark;
   }
 
   .up-mini-upload {

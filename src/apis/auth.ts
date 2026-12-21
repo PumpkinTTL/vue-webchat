@@ -7,6 +7,7 @@ export interface LoginParams {
   username: string
   password: string
   client_ip?: string
+  remember?: boolean
 }
 
 export interface LoginResponse {
@@ -32,6 +33,20 @@ export function login(data: LoginParams) {
     url: '/user/login',
     method: 'post',
     data
+  })
+}
+
+export function logoutSession() {
+  return request<{ code: number; msg: string }>({
+    url: '/auth/logout',
+    method: 'post'
+  })
+}
+
+export function logoutAllSessions() {
+  return request<{ code: number; msg: string; data?: { access_revoked: number; refresh_revoked: number } }>({
+    url: '/auth/logout-all',
+    method: 'post'
   })
 }
 

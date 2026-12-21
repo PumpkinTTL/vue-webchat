@@ -499,8 +499,8 @@
 import '@/v2/styles/v2-theme.scss'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getRoomUserCount } from '@/apis/room'
-import { clearRoomEncryptionCache, ensureRoomEncryptionKey, getCachedRoomEncryptionBundle, migratePlaintextRoomMessages } from '@/utils/roomEncryption'
-import { getAccountEncryptionSession, initializeAccountEncryption, tryRestoreAccountEncryption } from '@/utils/accountEncryption'
+import { getServerMessageEncryptionStatus, migrateLegacyRoomMessages } from '@/utils/roomEncryption'
+import { initializeAccountEncryption } from '@/utils/accountEncryption'
 import { v2Toast } from '@/v2/composables/useV2Feedback'
 import { useChatWorkspace } from '@/composables/useChatWorkspace'
 import { useV2Accent } from '@/v2/composables/useV2Accent'
@@ -636,26 +636,17 @@ let encryptionRefreshTimer: ReturnType<typeof setInterval> | null = null
 const refreshEncryptionStatus = async (roomId: number, repair = false, refresh = false) => {
   const requestId = ++encryptionRequestId
   encryptionStatus.value = { enabled: false, state: 'locked' }
-  const userId = Number(userStore.userInfo?.id || 0)
-  if (!userId) return
-  if (repair) clearRoomEncryptionCache(roomId)
-  if (!getAccountEncryptionSession()) await tryRestoreAccountEncryption(userId)
   try {
-    const localKey = await ensureRoomEncryptionKey(roomId, { repair, refresh: refresh || repair })
+    const server = await getServerMessageEncryptionStatus(roomId, refresh || repair)
     if (requestId !== encryptionRequestId) return
-    const data = getCachedRoomEncryptionBundle(roomId, userId)
-    const ready = Boolean(data?.enabled && localKey?.canEncrypt)
-    encryptionStatus.value = data
-      ? {
-          ...data,
-          enabled: ready,
-          state: ready
-            ? 'ready'
-            : data.missing_member_ids?.length
-              ? 'waiting'
-              : (getAccountEncryptionSession() ? 'error' : 'locked')
-        }
-      : { enabled: false, state: 'missing' }
+    encryptionStatus.value = {
+      enabled: Boolean(server.enabled),
+      state: server.enabled ? 'ready' : 'missing',
+      engine: server.engine || 'AES-256-GCM（服务端静态加密）',
+      media_engine: 'WebRTC DTLS-SRTP',
+      fingerprint: server.fingerprint || null,
+      key_version: server.key_version,
+    }
   } catch {
     if (requestId === encryptionRequestId) encryptionStatus.value = { enabled: false, state: 'error' }
   }
@@ -694,28 +685,41 @@ const repairEncryption = async () => {
   const roomId = Number(currentRoom.value?.id || 0)
   const userId = Number(userStore.userInfo?.id || 0)
   if (!roomId || !userId || encryptionRepairing.value) return
-  if (!getAccountEncryptionSession()) {
-    const password = window.prompt('请输入当前登录密码以恢复消息加密')
-    if (!password) return
-    try {
-      await initializeAccountEncryption(userId, password)
-    } catch {
-      v2Toast.error('密码校验失败，无法恢复加密')
-      return
-    }
-  }
   encryptionRepairing.value = true
   try {
-    await refreshEncryptionStatus(roomId, true)
-    if (encryptionStatus.value?.enabled) {
-      const migrated = (userStore.isAdmin || isCurrentRoomOwner.value)
-        ? await migratePlaintextRoomMessages(roomId)
-        : 0
-      v2Toast.success(migrated > 0 ? `消息加密已恢复，已迁移 ${migrated} 条历史文本` : '消息加密已恢复')
-    } else v2Toast.error('当前成员密钥不完整，暂不能发送消息')
+    const server = await getServerMessageEncryptionStatus(roomId, true)
+    if (!server.enabled) {
+      encryptionStatus.value = { ...server, state: 'missing' }
+      v2Toast.error('服务端消息加密尚未配置，请联系管理员配置独立密钥')
+      return
+    }
+    await refreshEncryptionStatus(roomId, false, true)
+    let migrated = { updated: 0, skipped: 0 }
+    try {
+      migrated = await migrateLegacyRoomMessages(roomId)
+    } catch (error) {
+      if (!String((error as Error)?.message || '').includes('需要先解锁旧版消息密钥')) throw error
+      const password = window.prompt('请输入当前登录密码以解锁旧版消息密钥')
+      if (!password) return
+      const unlocked = await initializeAccountEncryption(userId, password)
+      if (!unlocked) {
+        v2Toast.info('当前账号没有旧版浏览器加密密钥')
+        return
+      }
+      migrated = await migrateLegacyRoomMessages(roomId)
+    }
+    if (migrated.updated > 0) {
+      v2Toast.success(migrated.skipped > 0
+        ? `已迁移 ${migrated.updated} 条旧密文；另有 ${migrated.skipped} 条属于其他成员，需发送者本人登录后迁移`
+        : `已无损迁移 ${migrated.updated} 条旧版密文`)
+    } else if (migrated.skipped > 0) {
+      v2Toast.info(`发现 ${migrated.skipped} 条其他成员的旧密文，需发送者本人登录后迁移`)
+    } else {
+      v2Toast.success('没有需要迁移的旧版密文')
+    }
   } catch (error) {
-    console.error('[Encryption] 房间自愈失败', error)
-    v2Toast.error('加密已尝试恢复，但历史消息迁移未完成')
+    console.error('[Encryption] 旧版消息迁移失败', error)
+    v2Toast.error('旧版消息迁移未完成，旧密文保持不变')
   } finally {
     encryptionRepairing.value = false
   }

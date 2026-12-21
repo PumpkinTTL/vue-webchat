@@ -169,7 +169,7 @@
               </span>
               <span class="v2-row__label">版本日志</span>
               <span class="v2-row__val tabular">
-                v{{ currentVersion || '2.4.0' }}
+                v{{ currentVersion || '2.4.2' }}
                 <svg class="v2-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="m9 18 6-6-6-6" />
                 </svg>
@@ -210,7 +210,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { adminApi } from '@/apis/admin'
-import { uploadAvatar } from '@/apis/auth'
+import { logoutSession, uploadAvatar } from '@/apis/auth'
 import { clearUserInfo } from '@/utils/storage'
 import { clearAccountEncryptionSession } from '@/utils/accountEncryption'
 import { clearRoomEncryptionCache } from '@/utils/roomEncryption'
@@ -338,6 +338,7 @@ const handleLogout = async () => {
     danger: true
   })
   if (!ok) return
+  await logoutSession().catch(() => undefined)
   if (voiceCallStore.isBusy) voiceCallStore.endCall()
   try { listenStore.end() } catch { /* ignore */ }
   listenStore.reset()

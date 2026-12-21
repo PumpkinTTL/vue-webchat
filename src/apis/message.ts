@@ -170,8 +170,12 @@ export function getMissingMessageIds(roomId: number, messageIds: number[]) {
   })
 }
 
-export function migrateEncryptedMessages(roomId: number, messages: Array<{ id: number | string; content: string; encryption: Record<string, unknown> }>) {
-  return request<{ code: number; data?: { updated: number }; msg?: string }>({
+export type MessageMigrationItem =
+  | { id: number | string; plaintext: string; legacy_content: string }
+  | { id: number | string; content: string; encryption: Record<string, unknown> }
+
+export function migrateEncryptedMessages(roomId: number, messages: MessageMigrationItem[]) {
+  return request<{ code: number; data?: { updated: number; skipped?: number }; msg?: string }>({
     url: '/message/migrateEncrypted',
     method: 'post',
     data: { room_id: roomId, messages }
