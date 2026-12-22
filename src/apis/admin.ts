@@ -6,7 +6,7 @@ import type { MessageDeleteSource } from '@/types/messageDeletion'
 export type AdminTime = string | number | null
 export type MessageAction = 'delete' | 'restore' | 'purge'
 export type { MessageDeleteSource } from '@/types/messageDeletion'
-export interface AdminSession { id: number; nick_name: string }
+export interface AdminSession { id: number; nick_name: string; role?: 'admin' }
 export interface AdminOverview {
   users: number; rooms: number; messages: number; deleted_messages: number
   active_tokens: number; active_token_users: number
@@ -28,6 +28,7 @@ export interface AdminMessage {
 export interface AdminUser {
   id: number; nick_name: string; avatar: string; sign: string
   status: number; is_ban: number | boolean; create_time: AdminTime
+  role?: 'user' | 'admin'
   active_token_count?: number
   latest_token_ref?: string | null
   latest_token_label?: string | null
@@ -61,7 +62,7 @@ export interface AdminToken {
   renewable?: boolean; session_ref?: string | null
 }
 export interface AdminRoom {
-  id: number; name: string; description: string; owner_id: number; owner_name: string
+  id: number; name: string; description: string; avatar?: string; owner_id: number; owner_name: string
   private: number | boolean; room_type: number | string; lock: number | boolean; status: number
   create_time: AdminTime; member_count: number; message_count: number; deleted_count: number
 }
@@ -230,10 +231,14 @@ export const adminApi = {
       ...(action === 'purge' ? { confirm, options } : {}),
     })
   },
-  users: (params: PageQuery & { keyword?: string; id?: number }) =>
+  users: (params: PageQuery & { keyword?: string; id?: number; role?: 'user' | 'admin' }) =>
     adminRequest<AdminPage<AdminUser>>('/users', 'get', params),
   userStatus: (id: number, status: 0 | 1) =>
     adminRequest<AdminMutationResult & { user_id: number; status: number }>(`/users/${id}/status`, 'post', { status }),
+  userRole: (id: number, role: 'user' | 'admin') =>
+    adminRequest<AdminMutationResult & {
+      user_id: number; role: 'user' | 'admin'; access_affected?: number; refresh_affected?: number
+    }>(`/users/${id}/role`, 'post', { role }),
   revokeUser: (userId: number) =>
     adminRequest<AdminMutationResult & {
       user_id: number; affected: number

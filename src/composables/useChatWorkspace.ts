@@ -1,6 +1,6 @@
 import { ref, reactive, computed, nextTick, watch, onMounted, onUnmounted } from 'vue'
 import { v2Confirm, v2Toast } from '@/v2/composables/useV2Feedback'
-import { getUserRooms, createRoom, joinRoom, leaveRoom, getRoomUserCount, toggleRoomLock as toggleRoomLockApi, toggleRoomPrivate as toggleRoomPrivateApi, clearRoomMessages, restoreRoomMessages, getDeletedMessagesCount } from '@/apis/room'
+import { getUserRooms, createRoom, joinRoom, leaveRoom, getRoomUserCount, toggleRoomLock as toggleRoomLockApi, toggleRoomPrivate as toggleRoomPrivateApi, setRoomAvatar as setRoomAvatarApi, clearRoomMessages, restoreRoomMessages, getDeletedMessagesCount } from '@/apis/room'
 import { getMessageList, getMissingMessageIds, getUnreadCount, sendTextMessage, sendImageMessage, sendVideoMessage, sendAudioMessage, sendFileMessage, editMessage, type MessageCursor, type MessageListResponse } from '@/apis/message'
 import type { CreateRoomParams, JoinRoomParams } from '@/apis/room'
 import type {
@@ -138,8 +138,10 @@ export function useChatWorkspace() {
     stopAutoRefresh()
     if (!autoRefresh.value) return
     autoRefreshTimer = setInterval(() => {
-      if (document.visibilityState === 'hidden') return
-      void handleRefresh()
+      if (document.visibilityState === 'hidden' || workspaceDisposed || manualRefreshPending || roomListLoading) return
+      // 实时消息由 WebSocket 推送，用户开启的列表刷新只在断线时兼顾消息兜底。
+      if (wsStore.isAuthed) void loadUserRooms()
+      else void handleRefresh()
     }, 15000)
   }
   
@@ -158,7 +160,9 @@ export function useChatWorkspace() {
   let restoreViewInProgress = false
   let roomListRetryTimer: ReturnType<typeof setTimeout> | null = null
   let roomListRetryAttempts = 0
-  let delayedRoomListRefreshTimer: ReturnType<typeof setTimeout> | null = null
+  let roomListLoading = false
+  let pendingRoomChange: string | null = null
+  let manualRefreshPending = false
 
   const resetRoomListRetry = () => {
     if (roomListRetryTimer) clearTimeout(roomListRetryTimer)
@@ -173,7 +177,7 @@ export function useChatWorkspace() {
     roomListRetryTimer = setTimeout(() => {
       roomListRetryTimer = null
       if (workspaceDisposed) return
-      void refreshRoomList()
+      void loadUserRooms()
     }, delay)
   }
 
@@ -326,6 +330,9 @@ export function useChatWorkspace() {
       if (matchedCurrent) {
         const nextPrivate = Number(matchedCurrent.private) === 1
         currentRoom.value.owner_id = matchedCurrent.owner_id ?? currentRoom.value.owner_id
+        if (typeof matchedCurrent.avatar === 'string') currentRoom.value.avatar = matchedCurrent.avatar
+        if (typeof matchedCurrent.name === 'string') currentRoom.value.name = matchedCurrent.name
+        if (typeof matchedCurrent.description === 'string') currentRoom.value.description = matchedCurrent.description
         currentRoom.value.private = nextPrivate ? 1 : 0
         currentRoom.value.isPrivate = nextPrivate
         if (typeof matchedCurrent.lock !== 'undefined') {
@@ -461,7 +468,7 @@ export function useChatWorkspace() {
   const uploadProgress = ref<Record<string, number>>({})
   
   // 房间管理状态
-  const deletedStats = ref<DeletedMessageStats>({
+  const emptyDeletedStats = (): DeletedMessageStats => ({
     count: 0,
     active: 0,
     soft_clear: 0,
@@ -471,7 +478,15 @@ export function useChatWorkspace() {
     legacy: 0,
     other_deleted: 0
   })
-  const deletedCount = ref(0) // 全部软删除消息数量（兼容旧界面）
+  const deletedStats = ref(emptyDeletedStats())
+  const deletedCount = computed(() => deletedStats.value.count)
+  let deletedStatsSeq = 0
+  let deletedStatsTimer: ReturnType<typeof setTimeout> | undefined
+  watch(() => currentRoom.value?.id, () => {
+    clearTimeout(deletedStatsTimer)
+    deletedStatsSeq++
+    deletedStats.value = emptyDeletedStats()
+  }, { flush: 'sync' })
   const softClearCount = computed(() => deletedStats.value.soft_clear)
   
   // 是否禁用输入（房间锁定且非管理员）
@@ -499,11 +514,20 @@ export function useChatWorkspace() {
       if (!burnedRoomId || burnedRoomId !== currentRoom.value?.id) return
       chatStore.removeMessage(data.message_id)
       chatStore.addSystemMessage(`${data.burned_by_nickname || '用户'} 焚毁了一条消息`)
-      void updateDeletedCount()
+      scheduleDeletedCount()
     })
 
-    // 加载亲密度等级配置
-    await intimacyStore.loadLevels()
+    wsStore.setOnRoomAvatarChanged((data) => {
+      const roomId = Number(data.room_id)
+      if (!roomId) return
+      const avatar = String(data.avatar || 'auto')
+      const room = roomList.value.find((item: any) => Number(item.id) === roomId)
+      if (room) room.avatar = avatar
+      if (Number(currentRoom.value?.id) === roomId) currentRoom.value.avatar = avatar
+    })
+
+    // 等级配置独立加载，不阻塞房间首屏和 Socket 回调注册。
+    void intimacyStore.loadLevels()
   
     // 覆盖 onRoomCleared 处理，添加重新加载消息的逻辑
     wsStore.setOnRoomCleared((data) => {
@@ -519,7 +543,7 @@ export function useChatWorkspace() {
       } else {
         resetRoomHistory(clearedRoomId, true)
         chatStore.addSystemMessage(`${data.cleared_by_nickname} 清空了聊天记录`)
-        void reconcileRoomUnread(clearedRoomId)
+        void loadUserRooms()
       }
     })
   
@@ -536,43 +560,14 @@ export function useChatWorkspace() {
               await mergeIncomingMessages(result.data.messages, Number(data.room_id), editSeq)
               void reconcileRoomUnread(data.room_id)
             }
-            void updateDeletedCount()
+            scheduleDeletedCount()
           } else {
             for (const id of data.ids ?? []) chatStore.removeMessage(id)
-            void updateDeletedCount()
+            scheduleDeletedCount()
           }
         } else if (data.action === 'rooms') {
-          const result = await getUserRooms()
-          if (result.code !== 0 || !result.data) return
-          applyRoomListSnapshot(result.data)
-          if (!currentRoom.value) return
-          const room = roomList.value.find((item: any) => Number(item.id) === currentRoom.value?.id)
-          if (room) {
-            currentRoom.value = { ...currentRoom.value, name: room.name, description: room.description, lock: room.lock }
-            chatStore.updateRoomLockStatus(room.lock === 1)
-          } else {
-            const removedRoomId = currentRoom.value.id
-            wsStore.leaveRoomChannel()
-            resetRoomUnreadRetry(removedRoomId)
-            pendingRoomUnreadCounts.delete(removedRoomId)
-            roomUnreadRevisions.delete(removedRoomId)
-            roomUnreadQuerySeq.delete(removedRoomId)
-            messageLoadSeq++
-            messageResyncState = undefined
-            clearResyncTimers()
-            currentRoom.value = null
-            chatStore.setCurrentRoom(null)
-            chatStore.clearMessages()
-            listenStore.reset()
-            karaokeStore.exitRoom()
-            intimacyStore.resetInteraction()
-            mobileChatOpen.value = false
-            messagesLoading.value = false
-            clearBondNotification()
-            localStorage.removeItem('currentRoomId')
-            persistShellState()
-            message.info(data.reason === 'member_removed' ? '您已被管理员移出当前房间' : '当前房间已被管理员删除')
-          }
+          pendingRoomChange = data.reason || 'rooms'
+          await loadUserRooms()
         }
       } catch {
         message.warning('管理变更同步失败，请刷新页面')
@@ -629,19 +624,22 @@ export function useChatWorkspace() {
         const alreadyInCurrentRoom = isCurrentRoomMessage && chatStore.messages.some(message =>
           message.id == data.message_id || (message as any).realId == data.message_id
         )
+        if (isFirstDelivery
+          && !alreadyInCurrentRoom
+          && data.from_user_id !== wsStore.currentUserId
+          && data.message_type !== 'system') {
+          // 在异步解密前登记，避免迟到的解密覆盖更新的已读回执。
+          incrementRoomUnreadCount(messageRoomId)
+        }
         if (isCurrentRoomMessage) {
+          const state = messageResyncState
           const decrypted = await decryptRoomTextResult(messageRoomId, data.content, data.encryption)
+          if (workspaceDisposed || state !== messageResyncState || messageRoomId !== Number(currentRoom.value?.id)) return
           chatStore.handleWsMessage({
             ...data,
             content: decrypted.text,
             decryption_failed: decrypted.failed
           }, wsStore.currentUserId)
-        }
-        if (isFirstDelivery
-          && !alreadyInCurrentRoom
-          && data.from_user_id !== wsStore.currentUserId
-          && data.message_type !== 'system') {
-          incrementRoomUnreadCount(messageRoomId)
         }
       }
     })
@@ -657,7 +655,9 @@ export function useChatWorkspace() {
     wsStore.setOnRoomJoined((roomId, users) => {
       // 历史快照与 Socket 加入之间可能漏掉实时消息，加入成功后补拉一次
       if (Number(currentRoom.value?.id) === Number(roomId)) {
-        void resyncMessages()
+        const reconnecting = joinResyncTimer !== null
+        clearJoinResync()
+        void resyncMessages(true, reconnecting)
       }
       
       // 更新 chatStore
@@ -714,12 +714,20 @@ export function useChatWorkspace() {
     })
   
     // 连接恢复 / 页面回前台 → HTTP 兜底补拉，补上断线期间可能错过的消息
-    wsStore.setOnResync(() => {
+    wsStore.setOnResync((reason) => {
       // 房间列表刷新与当前房间无关：即使停留在首页/个人页，也必须校准所有房间的未读角标。
-      void refreshRoomList()
-      const activeRoomId = Number(currentRoom.value?.id || 0)
-      if (activeRoomId) void reconcileRoomUnread(activeRoomId)
-      void resyncMessages(true, true)
+      void loadUserRooms()
+      // 重连认证后紧接着会收到 room_joined，在加入后查一次快照，避免补拉两次。
+      // 未收到加入回执时仍有超时兜底，迟到的回执会补齐等待期间的缺口。
+      clearJoinResync()
+      if (reason === 'reconnect' && currentRoom.value?.id && !wsStore.currentRoomId) {
+        joinResyncTimer = setTimeout(() => {
+          joinResyncTimer = null
+          void resyncMessages(true, true)
+        }, 1000)
+      } else {
+        void resyncMessages(true, true)
+      }
       karaokeStore.handleResync()
     })
 
@@ -785,12 +793,9 @@ export function useChatWorkspace() {
     messageResyncState = undefined
     mobileMediaQuery?.removeEventListener('change', syncMobileLayout)
     stopAutoRefresh()
+    clearTimeout(deletedStatsTimer)
     resetRoomListRetry()
     clearResyncTimers()
-    if (delayedRoomListRefreshTimer) {
-      clearTimeout(delayedRoomListRefreshTimer)
-      delayedRoomListRefreshTimer = null
-    }
     if (roomIntimacyCheckTimer) {
       clearTimeout(roomIntimacyCheckTimer)
       roomIntimacyCheckTimer = null
@@ -980,8 +985,48 @@ export function useChatWorkspace() {
     }
   }
 
+  // 后续刷新有可能抢先返回，管理员变更由最新成功的列表统一处理。
+  const applyPendingRoomChange = () => {
+    const reason = pendingRoomChange
+    pendingRoomChange = null
+    if (!currentRoom.value) return
+    const room = roomList.value.find((item: any) => Number(item.id) === currentRoom.value?.id)
+    if (room) {
+      currentRoom.value = { ...currentRoom.value, name: room.name, description: room.description, lock: room.lock }
+      chatStore.updateRoomLockStatus(room.lock === 1)
+    } else {
+      const removedRoomId = currentRoom.value.id
+      wsStore.leaveRoomChannel()
+      resetRoomUnreadRetry(removedRoomId)
+      pendingRoomUnreadCounts.delete(removedRoomId)
+      roomUnreadRevisions.delete(removedRoomId)
+      roomUnreadQuerySeq.delete(removedRoomId)
+      messageLoadSeq++
+      messageResyncState = undefined
+      clearResyncTimers()
+      currentRoom.value = null
+      chatStore.setCurrentRoom(null)
+      chatStore.clearMessages()
+      listenStore.reset()
+      karaokeStore.exitRoom()
+      intimacyStore.resetInteraction()
+      mobileChatOpen.value = false
+      messagesLoading.value = false
+      clearBondNotification()
+      localStorage.removeItem('currentRoomId')
+      persistShellState()
+      message.info(reason === 'member_removed' ? '您已被管理员移出当前房间' : '当前房间已被管理员删除')
+    }
+  }
+
   // 加载用户房间列表
   const loadUserRooms = async (restoreView = false) => {
+    if (workspaceDisposed) return
+    roomListLoading = true
+    if (roomListRetryTimer) {
+      clearTimeout(roomListRetryTimer)
+      roomListRetryTimer = null
+    }
     if (restoreView) pendingInitialRestore = true
     const requestSeq = ++roomListRequestSeq
     const startedRevisions = new Map<number, number>()
@@ -991,12 +1036,13 @@ export function useChatWorkspace() {
     try {
       const result = await getUserRooms()
       if (workspaceDisposed) return
-      if (requestSeq === roomListRequestSeq && result.code === 0) {
+      if (requestSeq === roomListRequestSeq && result.code === 0 && Array.isArray(result.data)) {
         resetRoomListRetry()
         // K 歌暂停期间：连存量 K 歌房也不在房间列表显示
         applyRoomListSnapshot((result.data || []).filter(
           (r: any) => KARAOKE_ENABLED || r.room_type !== 'karaoke'
         ), startedRevisions)
+        if (pendingRoomChange !== null) applyPendingRoomChange()
         await restoreViewFromCurrentRooms()
       } else if (requestSeq === roomListRequestSeq) {
         scheduleRoomListRetry()
@@ -1005,6 +1051,8 @@ export function useChatWorkspace() {
       if (workspaceDisposed) return
       console.error('加载房间列表失败:', error)
       if (requestSeq === roomListRequestSeq) scheduleRoomListRetry()
+    } finally {
+      if (requestSeq === roomListRequestSeq) roomListLoading = false
     }
   }
   
@@ -1161,6 +1209,7 @@ export function useChatWorkspace() {
         }
         const convertedMessages: ChatMessageItem[] = result.data.messages.map(mapApiMessage)
         await decryptMappedMessages(roomId, convertedMessages)
+        if (workspaceDisposed || seq !== messageLoadSeq || currentRoom.value?.id !== roomId) return
   
         isMergingRemoteMessages = true
         try {
@@ -1182,16 +1231,6 @@ export function useChatWorkspace() {
           }
         })
   
-        // 进入房间后消息会随视口观察被标记已读，稍后刷新一次房间列表，
-        // 让侧边栏未读徽章及时归零（否则会停留在进入前的旧数值）
-        const enterRoomId = roomId
-        if (delayedRoomListRefreshTimer) clearTimeout(delayedRoomListRefreshTimer)
-        delayedRoomListRefreshTimer = setTimeout(() => {
-          delayedRoomListRefreshTimer = null
-          if (currentRoom.value?.id === enterRoomId) {
-            void refreshRoomList()
-          }
-        }, 1500)
       } else {
         message.error(result.msg || '加载消息失败')
       }
@@ -1273,38 +1312,15 @@ export function useChatWorkspace() {
     }))
   }
   
-  // 轻量刷新房间列表（不改动当前选中房间，仅用于更新未读数等）
-  const refreshRoomList = async () => {
-    const requestSeq = ++roomListRequestSeq
-    const startedRevisions = new Map<number, number>()
-    roomList.value.forEach((room: any) => {
-      startedRevisions.set(Number(room.id), roomUnreadRevisions.get(Number(room.id)) || 0)
-    })
-    try {
-      const result = await getUserRooms()
-      if (workspaceDisposed) return
-      if (requestSeq === roomListRequestSeq && result.code === 0 && result.data) {
-        applyRoomListSnapshot(result.data, startedRevisions)
-        resetRoomListRetry()
-        await restoreViewFromCurrentRooms()
-      } else if (requestSeq === roomListRequestSeq) {
-        scheduleRoomListRetry()
-      }
-    } catch {
-      // 静默失败
-      if (workspaceDisposed) return
-      if (requestSeq === roomListRequestSeq) scheduleRoomListRetry()
-    }
-  }
-  
   // 把服务端消息并入本地（按 id 去重，保持时间顺序）
   const mergeIncomingMessages = async (list: any[], roomId: number, snapshotEditSeq = 0) => {
+    const state = messageResyncState
     const mappedMessages = list.map(mapApiMessage)
     await decryptMappedMessages(roomId, mappedMessages)
-    const decryptedList = mappedMessages
+    if (workspaceDisposed || state !== messageResyncState || currentRoom.value?.id !== roomId) return
     const additions: ChatMessageItem[] = []
     const seenIds = new Set<string>()
-    for (const mapped of decryptedList) {
+    for (const mapped of mappedMessages) {
       const key = String(mapped.id)
       if (seenIds.has(key) || chatStore.isMessageRemoved(key)) continue
       seenIds.add(key)
@@ -1373,6 +1389,11 @@ export function useChatWorkspace() {
   const RESYNC_MAX_RETRIES = 5
   const DELETION_CHECK_BATCH_SIZE = 200
   let resyncContinuationTimer: ReturnType<typeof setTimeout> | null = null
+  let joinResyncTimer: ReturnType<typeof setTimeout> | null = null
+  const clearJoinResync = () => {
+    if (joinResyncTimer) clearTimeout(joinResyncTimer)
+    joinResyncTimer = null
+  }
 
   const collectMessageIdsForDeletionCheck = (roomId: number) => {
     const ids = new Set<number>()
@@ -1389,6 +1410,11 @@ export function useChatWorkspace() {
   }
 
   const clearResyncTimers = () => {
+    clearJoinResync()
+    clearResyncContinuation()
+  }
+
+  const clearResyncContinuation = () => {
     if (resyncContinuationTimer) {
       clearTimeout(resyncContinuationTimer)
       resyncContinuationTimer = null
@@ -1396,7 +1422,7 @@ export function useChatWorkspace() {
   }
 
   const scheduleResyncContinuation = (delay: number) => {
-    clearResyncTimers()
+    clearResyncContinuation()
     resyncContinuationTimer = setTimeout(() => {
       resyncContinuationTimer = null
       void resyncMessages(false)
@@ -1415,7 +1441,7 @@ export function useChatWorkspace() {
     if (resyncContinuationTimer) {
       // 内部续拉仍遵守退避；但页面回前台、重连、手动刷新等显式触发应立即重试，不能等旧退避计时。
       if (!checkLatest && !checkDeleted) return
-      clearResyncTimers()
+      clearResyncContinuation()
     }
     if (checkLatest) state.failureCount = 0
 
@@ -1482,8 +1508,6 @@ export function useChatWorkspace() {
         requests++
       }
       state.failureCount = 0
-      void reconcileRoomUnread(roomId)
-      void refreshRoomList()
     } catch {
       if (!isCurrent()) return
       state.checkLatest = true
@@ -1569,6 +1593,7 @@ export function useChatWorkspace() {
     name: '',
     description: '',
     password: '',
+    avatar: 'auto',
     private: false,
     room_type: 'chat' as 'chat' | 'karaoke'
   })
@@ -1582,6 +1607,7 @@ export function useChatWorkspace() {
     createRoomForm.name = ''
     createRoomForm.description = ''
     createRoomForm.password = ''
+    createRoomForm.avatar = 'auto'
     createRoomForm.private = false
     createRoomForm.room_type = 'chat'
   }
@@ -1598,6 +1624,7 @@ export function useChatWorkspace() {
         name: createRoomForm.name.trim(),
         description: createRoomForm.description.trim(),
         room_type: KARAOKE_ENABLED ? createRoomForm.room_type : 'chat',
+        avatar: createRoomForm.avatar,
       }
   
       if (createRoomForm.password.trim()) {
@@ -1834,15 +1861,17 @@ export function useChatWorkspace() {
   
   // 刷新：重载房间列表 + 当前房间消息
   const handleRefresh = async () => {
-    await loadUserRooms()
-    if (workspaceDisposed) return
+    if (workspaceDisposed || manualRefreshPending) return
+    manualRefreshPending = true
     const roomId = currentRoom.value?.id
-    if (roomId) {
-      // preserve 刷新不会重置本地列表，因此必须同时校验离线删除/焚毁，避免旧消息残留。
-      await loadRoomMessages(roomId, { preserve: true, checkDeleted: true })
-      if (!workspaceDisposed && currentRoom.value?.id === roomId && userStore.isAdmin) {
-        await updateDeletedCount()
-      }
+    try {
+      await Promise.all([
+        loadUserRooms(),
+        roomId && loadRoomMessages(roomId, { preserve: true, checkDeleted: true }),
+        roomId && userStore.isAdmin && updateDeletedCount(),
+      ])
+    } finally {
+      manualRefreshPending = false
     }
   }
   
@@ -1871,10 +1900,6 @@ export function useChatWorkspace() {
           ownSentMessageCount.value = 0
           clearBondNotification()
           clearResyncTimers()
-          if (delayedRoomListRefreshTimer) {
-            clearTimeout(delayedRoomListRefreshTimer)
-            delayedRoomListRefreshTimer = null
-          }
           if (roomIntimacyCheckTimer) {
             clearTimeout(roomIntimacyCheckTimer)
             roomIntimacyCheckTimer = null
@@ -1915,6 +1940,31 @@ export function useChatWorkspace() {
       }
     } catch (error: any) {
       message.error(error.message || `${actionText}失败`)
+    }
+  }
+
+  const roomAvatarUpdating = ref(false)
+  const handleRoomAvatarChange = async (avatar: string) => {
+    const roomId = Number(currentRoom.value?.id || 0)
+    if (!roomId || roomAvatarUpdating.value || avatar === currentRoom.value?.avatar) return
+    roomAvatarUpdating.value = true
+    try {
+      const result = await setRoomAvatarApi(roomId, avatar)
+      if (result.code !== 0) {
+        if (!workspaceDisposed) message.error(result.msg || '房间头像更新失败')
+        return
+      }
+      if (!workspaceDisposed && Number(currentRoom.value?.id) === roomId) {
+        currentRoom.value.avatar = result.data?.avatar || avatar
+        const listed = roomList.value.find((item: any) => Number(item.id) === roomId)
+        if (listed) listed.avatar = currentRoom.value.avatar
+        if (wsStore.isAuthed) wsStore.broadcastRoomAvatarChanged(currentRoom.value.avatar)
+        message.success('房间头像已更新')
+      }
+    } catch (error: any) {
+      if (!workspaceDisposed) message.error(error?.message || '房间头像更新失败')
+    } finally {
+      roomAvatarUpdating.value = false
     }
   }
 
@@ -2077,21 +2127,26 @@ export function useChatWorkspace() {
       }
     }
 
-    await updateDeletedCount()
-    if (currentRoom.value?.id !== roomId) return
-    await loadRoomMessages(roomId)
-    if (currentRoom.value?.id === roomId) await updateDeletedCount()
+    await Promise.all([loadRoomMessages(roomId), loadUserRooms()])
   }
   
   // 更新软删除消息分类数量
+  const scheduleDeletedCount = () => {
+    if (workspaceDisposed || !userStore.isAdmin) return
+    clearTimeout(deletedStatsTimer)
+    deletedStatsTimer = setTimeout(updateDeletedCount, 200)
+  }
+
   const updateDeletedCount = async () => {
-    if (workspaceDisposed) return
+    if (workspaceDisposed || !userStore.isAdmin) return
+    clearTimeout(deletedStatsTimer)
+    const seq = ++deletedStatsSeq
     const roomId = currentRoom.value?.id
     if (!roomId) return
   
     try {
       const result = await getDeletedMessagesCount(roomId)
-      if (!workspaceDisposed && result.code === 0 && currentRoom.value?.id === roomId) {
+      if (!workspaceDisposed && seq === deletedStatsSeq && result.code === 0 && currentRoom.value?.id === roomId) {
         const data = result.data
         deletedStats.value = {
           count: Number(data.count) || 0,
@@ -2103,7 +2158,6 @@ export function useChatWorkspace() {
           legacy: Number(data.legacy) || 0,
           other_deleted: Number(data.other_deleted) || 0
         }
-        deletedCount.value = deletedStats.value.count
       }
     } catch (error) {
       console.error('获取软删除消息数量失败:', error)
@@ -2114,16 +2168,12 @@ export function useChatWorkspace() {
   
   // 处理滚动位置变化
   const handleScrollChange = (atBottom: boolean) => {
-    const wasAtBottom = isAtBottom.value
     isAtBottom.value = atBottom
     // 如果滚动到底部，清除所有计数
     if (atBottom) {
       newMessageCount.value = 0
       ownSentMessageCount.value = 0
-      // 刚读到底（从未读状态转为已读）→ 轻量刷新房间列表，让未读徽章及时清零
-      if (!wasAtBottom) {
-        void refreshRoomList()
-      }
+      // 角标由已读回执和 room_read_sync 更新，滚动本身不能判定已读。
     }
   }
   
@@ -2200,20 +2250,29 @@ export function useChatWorkspace() {
   // ==================== 消息发送 ====================
 
   const canWriteServerEncryptedMessage = async (roomId: number) => {
+    if (!roomId) {
+      message.warning('请先选择房间')
+      return false
+    }
     try {
       await assertServerMessageEncryption(roomId)
+      if (workspaceDisposed) return false
+      if (currentRoom.value?.id !== roomId) {
+        message.warning('已切换房间，本次消息未发送')
+        return false
+      }
       return true
     } catch {
+      if (!workspaceDisposed) message.error('消息加密尚未生效，暂时不能发送')
       return false
     }
   }
+
+  // 状态检查、上传和广播之间可能切换房间。请求固定使用发起时的房间。
+  const stillInRoom = (roomId: number) => !workspaceDisposed && currentRoom.value?.id === roomId
   
   const handleSendMessage = async (text: string) => {
-    if (!currentRoom.value?.id) {
-      message.warning('请先选择房间')
-      return
-    }
-  
+    const roomId = currentRoom.value?.id
     if (!userStore.userInfo) {
       message.error('请先登录')
       return
@@ -2221,14 +2280,7 @@ export function useChatWorkspace() {
   
     // 保存引用信息（发送后清除）
     const currentReplyTo = replyToMessage.value
-    try {
-      await assertServerMessageEncryption(currentRoom.value.id)
-    } catch (error) {
-      console.warn('[Encryption] 服务端消息加密未就绪，已拦截发送', error)
-      message.error('消息加密尚未生效，暂时不能发送')
-      return
-    }
-  
+    if (!await canWriteServerEncryptedMessage(roomId) || !stillInRoom(roomId)) return
     // 先添加到本地消息列表（显示发送中状态）
     const tempId = Date.now()
     const animKey = `anim-${tempId}`  // 动画key，不会被修改
@@ -2273,11 +2325,12 @@ export function useChatWorkspace() {
     try {
       // 通过 HTTP API 发送消息（带引用参数）
       const result = await sendTextMessage(
-        currentRoom.value.id,
+        roomId,
         text,
         currentReplyTo ? Number(currentReplyTo.id) : undefined
       )
   
+      if (workspaceDisposed) return
       if (result.code === 0 && result.data) {
         // 更新消息ID和状态（统一：id 换真实值 + 记录 realId，供去重与焚毁/引用使用）
         const msg = chatStore.messages.find(m => m.id === tempId)
@@ -2289,7 +2342,7 @@ export function useChatWorkspace() {
         }
   
         // 私密房间：处理亲密度信息（注意：intimacy在result根级别，不是result.data下）
-        if (currentRoom.value?.isPrivate && result.intimacy && result.intimacy.code === 0) {
+        if (stillInRoom(roomId) && currentRoom.value?.isPrivate && result.intimacy && result.intimacy.code === 0) {
           
           // 更新亲密度 store（即时刷新消息记录和经验值）
           intimacyStore.updateIntimacyFromMessage(result.intimacy.data)
@@ -2316,7 +2369,7 @@ export function useChatWorkspace() {
         })
   
         // 如果不在底部，增加已发送计数
-        if (!isAtBottom.value) {
+        if (stillInRoom(roomId) && !isAtBottom.value) {
           ownSentMessageCount.value++
         }
       } else {
@@ -2331,14 +2384,8 @@ export function useChatWorkspace() {
   }
   
   const handleSendImage = async (file: File) => {
-    if (!currentRoom.value?.id) {
-      message.warning('请先选择房间')
-      return
-    }
-    if (!await canWriteServerEncryptedMessage(currentRoom.value.id)) {
-      message.error('消息加密尚未生效，暂时不能发送')
-      return
-    }
+    const roomId = currentRoom.value?.id
+    if (!await canWriteServerEncryptedMessage(roomId) || !stillInRoom(roomId)) return
   
     // 生成临时消息ID
     const tempId = `temp_${Date.now()}`
@@ -2396,7 +2443,7 @@ export function useChatWorkspace() {
   
     try {
       // 上传图片
-      const result = await sendImageMessage(currentRoom.value.id, file)
+      const result = await sendImageMessage(roomId, file)
   
       // 清除进度模拟
       clearInterval(progressInterval)
@@ -2430,6 +2477,7 @@ export function useChatWorkspace() {
   
           // 清除进度（隐藏进度遮罩）
           delete uploadProgress.value[tempId]
+          if (workspaceDisposed) return
   
           // 直接更新临时消息（换真实 id，确保焚毁/引用等后续操作可用）
           const msg = chatStore.messages.find(m => m.id === tempId)
@@ -2443,7 +2491,7 @@ export function useChatWorkspace() {
           }
   
           // 私密房间：处理亲密度信息
-          if (currentRoom.value?.isPrivate && result.intimacy && result.intimacy.code === 0) {
+          if (stillInRoom(roomId) && currentRoom.value?.isPrivate && result.intimacy && result.intimacy.code === 0) {
             intimacyStore.updateIntimacyFromMessage(result.intimacy.data)
             triggerFloatingHearts()
           }
@@ -2457,7 +2505,7 @@ export function useChatWorkspace() {
           })
   
           // 如果不在底部，增加已发送计数
-          if (!isAtBottom.value) {
+          if (stillInRoom(roomId) && !isAtBottom.value) {
             ownSentMessageCount.value++
           }
         }, 300)
@@ -2496,14 +2544,8 @@ export function useChatWorkspace() {
   }
   
   const handleSendVideo = async (file: File) => {
-    if (!currentRoom.value?.id) {
-      message.warning('请先选择房间')
-      return
-    }
-    if (!await canWriteServerEncryptedMessage(currentRoom.value.id)) {
-      message.error('消息加密尚未生效，暂时不能发送')
-      return
-    }
+    const roomId = currentRoom.value?.id
+    if (!await canWriteServerEncryptedMessage(roomId) || !stillInRoom(roomId)) return
   
     // 生成临时消息ID
     const tempId = `temp_${Date.now()}`
@@ -2546,7 +2588,7 @@ export function useChatWorkspace() {
   
     try {
       // 小视频单请求上传，大视频由 API 层自动切为 16MB 分块并汇报真实进度。
-      const result = await sendVideoMessage(currentRoom.value.id, file, {
+      const result = await sendVideoMessage(roomId, file, {
         onProgress: (progress) => {
           if (uploadProgress.value[tempId] === undefined) return
           uploadProgress.value[tempId] = Math.max(
@@ -2592,6 +2634,7 @@ export function useChatWorkspace() {
   
           // 清除进度（隐藏进度遮罩）
           delete uploadProgress.value[tempId]
+          if (workspaceDisposed) return
   
           // 直接更新临时消息（换真实 id，确保焚毁/引用等后续操作可用）
           const msg = chatStore.messages.find(m => m.id === tempId)
@@ -2609,7 +2652,7 @@ export function useChatWorkspace() {
           }
   
           // 私密房间：处理亲密度信息
-          if (currentRoom.value?.isPrivate && result.intimacy && result.intimacy.code === 0) {
+          if (stillInRoom(roomId) && currentRoom.value?.isPrivate && result.intimacy && result.intimacy.code === 0) {
             intimacyStore.updateIntimacyFromMessage(result.intimacy.data)
             triggerFloatingHearts()
           }
@@ -2626,7 +2669,7 @@ export function useChatWorkspace() {
           })
   
           // 如果不在底部，增加已发送计数
-          if (!isAtBottom.value) {
+          if (stillInRoom(roomId) && !isAtBottom.value) {
             ownSentMessageCount.value++
           }
         }, 300)
@@ -2663,14 +2706,8 @@ export function useChatWorkspace() {
   }
   
   const handleSendAudio = async (file: File, recordedDuration = 0) => {
-    if (!currentRoom.value?.id) {
-      message.warning('请先选择房间')
-      return
-    }
-    if (!await canWriteServerEncryptedMessage(currentRoom.value.id)) {
-      message.error('消息加密尚未生效，暂时不能发送')
-      return
-    }
+    const roomId = currentRoom.value?.id
+    if (!await canWriteServerEncryptedMessage(roomId) || !stillInRoom(roomId)) return
   
     // 生成临时消息ID
     const tempId = `temp_${Date.now()}`
@@ -2728,7 +2765,7 @@ export function useChatWorkspace() {
   
     try {
       // 上传音频
-      const result = await sendAudioMessage(currentRoom.value.id, file, recordedDuration)
+      const result = await sendAudioMessage(roomId, file, recordedDuration)
   
       // 清除进度模拟
       clearInterval(progressInterval)
@@ -2763,6 +2800,7 @@ export function useChatWorkspace() {
   
           // 清除进度（隐藏进度遮罩）
           delete uploadProgress.value[tempId]
+          if (workspaceDisposed) return
   
           // 直接更新临时消息（换真实 id，确保焚毁/引用等后续操作可用）
           const msg = chatStore.messages.find(m => m.id === tempId)
@@ -2780,7 +2818,7 @@ export function useChatWorkspace() {
           }
   
           // 私密房间：处理亲密度信息
-          if (currentRoom.value?.isPrivate && result.intimacy && result.intimacy.code === 0) {
+          if (stillInRoom(roomId) && currentRoom.value?.isPrivate && result.intimacy && result.intimacy.code === 0) {
             intimacyStore.updateIntimacyFromMessage(result.intimacy.data)
             triggerFloatingHearts()
           }
@@ -2797,7 +2835,7 @@ export function useChatWorkspace() {
           })
   
           // 如果不在底部，增加已发送计数
-          if (!isAtBottom.value) {
+          if (stillInRoom(roomId) && !isAtBottom.value) {
             ownSentMessageCount.value++
           }
         }, 300)
@@ -2836,14 +2874,8 @@ export function useChatWorkspace() {
   }
   
   const handleSendFile = async (file: File) => {
-    if (!currentRoom.value?.id) {
-      message.warning('请先选择房间')
-      return
-    }
-    if (!await canWriteServerEncryptedMessage(currentRoom.value.id)) {
-      message.error('消息加密尚未生效，暂时不能发送')
-      return
-    }
+    const roomId = currentRoom.value?.id
+    if (!await canWriteServerEncryptedMessage(roomId) || !stillInRoom(roomId)) return
   
     // 生成临时消息ID + 本地占位消息（与图片/视频一致的体验）
     const tempId = `temp_${Date.now()}`
@@ -2888,7 +2920,7 @@ export function useChatWorkspace() {
     }, 300)
   
     try {
-      const result = await sendFileMessage(currentRoom.value.id, file)
+      const result = await sendFileMessage(roomId, file)
   
       clearInterval(progressInterval)
       uploadProgress.value[tempId] = 100
@@ -2911,6 +2943,7 @@ export function useChatWorkspace() {
   
         setTimeout(() => {
           delete uploadProgress.value[tempId]
+          if (workspaceDisposed) return
   
           const msg = chatStore.messages.find(m => m.id === tempId)
           if (msg) {
@@ -2925,7 +2958,7 @@ export function useChatWorkspace() {
           }
   
           // 私密房间：处理亲密度信息
-          if (currentRoom.value?.isPrivate && result.intimacy && result.intimacy.code === 0) {
+          if (stillInRoom(roomId) && currentRoom.value?.isPrivate && result.intimacy && result.intimacy.code === 0) {
             intimacyStore.updateIntimacyFromMessage(result.intimacy.data)
             triggerFloatingHearts()
           }
@@ -2941,7 +2974,7 @@ export function useChatWorkspace() {
             intimacy: result.intimacy?.data
           })
   
-          if (!isAtBottom.value) {
+          if (stillInRoom(roomId) && !isAtBottom.value) {
             ownSentMessageCount.value++
           }
         }, 300)
@@ -3358,6 +3391,31 @@ export function useChatWorkspace() {
     }
     return typeMap[type] || 1
   }
+
+  // 使用已确认的本房消息更新侧栏，不因滚动到底部而重查全部房间。
+  watch(() => {
+    const items = chatStore.messages
+    for (let i = items.length - 1; i >= 0; i--) {
+      const last = items[i]
+      if (last?.serverTime) return [last, last.serverTime, last.text, last.realId] as const
+    }
+    return [undefined] as const
+  }, ([last]) => {
+    const roomId = currentRoom.value?.id
+    if (!roomId || loadedMessagesRoomId !== roomId) return
+    const room = roomList.value.find((item: any) => Number(item.id) === roomId)
+    if (!room) return
+    if (room.lastMessageId && chatStore.isMessageRemoved(room.lastMessageId)) {
+      room.lastMessageId = room.lastMessage = room.lastMessageTime = room.lastMessageType = null
+    }
+    if (!last || (last.roomId && Number(last.roomId) !== roomId)) return
+    const id = Number(last.realId ?? last.id)
+    if (!Number.isSafeInteger(id) || id <= 0 || id < Number(room.lastMessageId || 0)) return
+    room.lastMessageId = id
+    room.lastMessage = last.text || ''
+    room.lastMessageTime = last.serverTime
+    room.lastMessageType = getMessageTypeNumber(last.type)
+  })
   
   // 回复消息
   const handleReplyMessage = (msg: any) => {
@@ -3405,7 +3463,7 @@ export function useChatWorkspace() {
             chatStore.removeMessage(Number(messageId))
             // 广播给其他用户
             wsStore.broadcastMessageBurned(Number(messageId))
-            void updateDeletedCount()
+            scheduleDeletedCount()
             message.success('消息已焚毁')
           } else {
             message.error(result.msg || '焚毁失败')
@@ -3541,6 +3599,7 @@ export function useChatWorkspace() {
     uploadProgress,
     deletedCount,
     deletedStats,
+    updateDeletedCount,
     softClearCount,
     isInputDisabled,
     totalUnreadCount,
@@ -3569,6 +3628,8 @@ export function useChatWorkspace() {
     handleRefresh,
     handleLeaveRoomAction,
     handleToggleLock,
+    roomAvatarUpdating,
+    handleRoomAvatarChange,
     handleTogglePrivate,
     handleClearRoom,
     handleRestoreRoom,

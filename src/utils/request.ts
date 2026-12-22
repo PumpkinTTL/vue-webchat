@@ -1,6 +1,6 @@
 import axios from 'axios'
 import type { AxiosInstance, AxiosResponse, InternalAxiosRequestConfig } from 'axios'
-import { message } from 'ant-design-vue'
+import { v2Toast } from '@/v2/composables/useV2Feedback'
 import { clearUserInfo, getUserInfo, saveUserInfo } from '@/utils/storage'
 import type { UserInfo } from '@/utils/storage'
 import { appPath } from '@/utils/appPath'
@@ -10,7 +10,6 @@ const RENEW_WINDOW_MS = 30 * 60 * 1000
 const RENEW_RETRY_DELAY_MS = 60_000
 const RENEW_EXCLUDED_PATHS = new Set([
   '/user/login',
-  '/user/session',
   '/auth/refresh',
   '/auth/logout',
   '/logAccess',
@@ -74,7 +73,7 @@ function deadlineOf(user: UserInfo) {
 function expireCurrentSession(expectedToken: string) {
   if (getUserInfo()?.token !== expectedToken) return
   clearUserInfo()
-  message.error('登录已过期，请重新登录')
+  v2Toast.error('登录已过期，请重新登录')
   setTimeout(() => {
     if (!getUserInfo()) window.location.href = appPath('/login')
   }, 1500)

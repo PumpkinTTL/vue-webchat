@@ -169,7 +169,7 @@
               </span>
               <span class="v2-row__label">版本日志</span>
               <span class="v2-row__val tabular">
-                v{{ currentVersion || '2.4.2' }}
+                {{ currentVersion ? `v${currentVersion}` : '查看' }}
                 <svg class="v2-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="m9 18 6-6-6-6" />
                 </svg>
@@ -207,7 +207,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { adminApi } from '@/apis/admin'
 import { logoutSession, uploadAvatar } from '@/apis/auth'
@@ -264,15 +264,23 @@ const showVersionLog = ref(false)
 const showProfileEdit = ref(false)
 const adminAllowed = ref(false)
 
-onMounted(async () => {
-  if (!userStore.isAdmin) return
+let adminCheckSeq = 0
+const verifyAdminAccess = async () => {
+  const seq = ++adminCheckSeq
+  if (!userStore.isAdmin) {
+    adminAllowed.value = false
+    return
+  }
   try {
     await adminApi.session()
-    adminAllowed.value = true
+    if (seq === adminCheckSeq) adminAllowed.value = true
   } catch {
-    adminAllowed.value = false
+    if (seq === adminCheckSeq) adminAllowed.value = false
   }
-})
+}
+
+onMounted(() => { void verifyAdminAccess() })
+watch(() => userStore.isAdmin, () => { void verifyAdminAccess() })
 
 const avatarUrl = computed(() => {
   const avatar = userInfo.value.avatar

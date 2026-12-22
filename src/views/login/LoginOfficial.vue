@@ -183,7 +183,6 @@
 
       </div>
     </div>
-    <V2FeedbackHost />
   </div>
 </template>
 
@@ -191,7 +190,6 @@
 import { reactive, ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import '@/v2/styles/v2-theme.scss'
-import V2FeedbackHost from '@/v2/components/base/V2FeedbackHost.vue'
 import { v2Toast } from '@/v2/composables/useV2Feedback'
 import { login, logAccess } from '@/apis/auth'
 import { getRealIpFromThirdParty } from '@/utils/ip'
@@ -278,6 +276,7 @@ const handleLogin = async () => {
         id: result.data.id,
         nick_name: result.data.nick_name,
         avatar: result.data.avatar,
+        role: result.data.role === 'admin' ? 'admin' as const : 'user' as const,
         token: result.token,
         tokenDeadline: typeof result.token_expires_at === 'number' && typeof result.server_time === 'number'
           ? Date.now() + (result.token_expires_at - result.server_time) * 1000

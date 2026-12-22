@@ -35,6 +35,5 @@ declare module 'vue' {
     SongUpload: typeof import('./src/components/karaoke/SongUpload.vue')['default']
     Tabbar: typeof import('./src/components/common/Tabbar.vue')['default']
     UploadProgress: typeof import('./src/components/common/UploadProgress.vue')['default']
-    VersionLog: typeof import('./src/components/common/VersionLog.vue')['default']
   }
 }

@@ -456,7 +456,7 @@
                     key="sidetone"
                     type="button"
                     class="v2vc-ctrl"
-                    :class="{ 'is-on': call.sidetone }"
+                    :class="{ 'is-on': call.sidetone && !call.muted }"
                     style="--ctrl-delay: 80ms; --ctrl-out-delay: 30ms"
                     title="耳返：听到自己的声音，建议佩戴耳机"
                     @click="call.toggleSidetone()"
@@ -467,7 +467,7 @@
                         <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3v5zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3v5z" />
                       </svg>
                     </span>
-                    <span>{{ call.sidetone ? '耳返开' : '耳返' }}</span>
+                    <span>{{ call.sidetone ? (call.muted ? '耳返暂停' : '耳返开') : '耳返' }}</span>
                   </button>
 
                   <button
@@ -715,7 +715,7 @@
                     <div class="v2vc-sheet-row">
                       <div class="v2vc-sheet-row__text">
                         <span>耳返</span>
-                        <small>听到自己的声音，建议佩戴耳机</small>
+                        <small>{{ call.muted && call.sidetone ? '闭麦时暂停，开麦后自动恢复' : '听到自己的声音，建议佩戴耳机' }}</small>
                       </div>
                       <button
                         type="button"

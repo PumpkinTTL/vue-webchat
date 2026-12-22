@@ -153,8 +153,8 @@
             @touchcancel="cancelLongPress"
           >
             <button type="button" class="v2-room__main" @click="handleRoomTap(room)">
-              <span class="v2-room__av" :class="avatarTone(room)">
-                <span class="v2-room__av-char">{{ room.name?.charAt(0) || '房' }}</span>
+              <span class="v2-room__av-wrap">
+                <V2RoomAvatar :avatar="room.avatar" :name="room.name" :size="40" :radius="11" />
                 <span v-if="isPrivateRoom(room)" class="v2-room__priv-dot" aria-hidden="true" />
                 <span v-else-if="room.onlineUsers > 0" class="v2-room__online-dot" aria-hidden="true" />
               </span>
@@ -203,6 +203,7 @@ import { KARAOKE_ENABLED } from '@/config/features'
 import type { AppTabKey } from '@/types/appShell'
 import { v2Confirm } from '@/v2/composables/useV2Feedback'
 import { parseMessageTime } from '@/utils/messageTimeline'
+import V2RoomAvatar from '@/v2/components/base/V2RoomAvatar.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -288,11 +289,6 @@ const sortedRooms = computed(() => {
   const pub = filteredRooms.value.filter(r => !isPrivateRoom(r))
   return [...priv, ...pub]
 })
-
-const avatarTone = (room: any) => {
-  if (isPrivateRoom(room)) return 'is-private'
-  return Number(room.id) % 2 === 0 ? 'is-sage' : 'is-stone'
-}
 
 // 真实最近消息摘要（对照 app/model/Message.php 类型常量）
 const formatLastMessage = (room: any) => {
@@ -702,36 +698,11 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.v2-room__av {
+.v2-room__av-wrap {
   position: relative;
-  width: 40px;
-  height: 40px;
-  border-radius: 11px;
   display: grid;
   place-items: center;
-  font-family: var(--v2-font-serif);
-  font-size: 16px;
-  font-weight: 600;
   flex-shrink: 0;
-
-  &.is-private {
-    background: var(--v2-av-private-bg);
-    color: var(--v2-av-private-ink);
-  }
-
-  &.is-sage {
-    background: var(--v2-av-sage-bg);
-    color: var(--v2-av-sage-ink);
-  }
-
-  &.is-stone {
-    background: var(--v2-av-stone-bg);
-    color: var(--v2-av-stone-ink);
-  }
-}
-
-.v2-room__av-char {
-  line-height: 1;
 }
 
 .v2-room__priv-dot,

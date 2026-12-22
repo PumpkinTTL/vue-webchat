@@ -1,4 +1,4 @@
-import { getRoomEncryption, type RoomEncryptionBundle } from '@/apis/encryption'
+import { getRoomEncryption, getRoomEncryptionStatus, type RoomEncryptionBundle } from '@/apis/encryption'
 import { getMessageList, migrateEncryptedMessages } from '@/apis/message'
 import { getAccountEncryptionSession, tryRestoreAccountEncryption } from '@/utils/accountEncryption'
 import { getUserInfo } from '@/utils/storage'
@@ -117,11 +117,11 @@ export async function getServerMessageEncryptionStatus(roomId: number, refresh =
   if (!refresh && cached && Date.now() - cached.fetchedAt <= SERVER_STATUS_TTL_MS) return cached.status
   const pending = pendingServerStatus.get(roomId)
   if (pending) return pending
-  const request = getRoomEncryption(roomId)
+  const request = getRoomEncryptionStatus(roomId)
     .then(result => {
       const status = result.data?.server_message_encryption
       if (result.code !== 0 || !status) throw new Error(result.msg || '无法获取消息加密状态')
-      serverStatusCache.set(roomId, { status, fetchedAt: Date.now() })
+      if (pendingServerStatus.get(roomId) === request) serverStatusCache.set(roomId, { status, fetchedAt: Date.now() })
       return status
     })
     .finally(() => {

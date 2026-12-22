@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed, shallowRef } from 'vue'
-import { message } from 'ant-design-vue'
+import { v2Toast as message } from '@/v2/composables/useV2Feedback'
 import { useWebSocketStore } from '@/store/websocket'
 import { useVoiceCallStore } from '@/store/voiceCall'
 import { useUserStore } from '@/store/user'

@@ -98,6 +98,11 @@ export interface RoomLockChangedMessage {
   lock: number
 }
 
+export interface RoomAvatarChangedMessage {
+  type: 'room_avatar_changed'
+  avatar: string
+}
+
 export interface ProfileUpdatedMessage {
   type: 'profile_updated'
   user_id: number
@@ -266,6 +271,7 @@ export type ClientMessage =
   | MessageEditedMessage
   | RoomClearedMessage
   | RoomLockChangedMessage
+  | RoomAvatarChangedMessage
   | ProfileUpdatedMessage
   | IntimacyRestartMessage
   | ListenInviteMessage
@@ -460,6 +466,12 @@ export interface RoomLockChangedResponse {
   lock: number
 }
 
+export interface RoomAvatarChangedResponse {
+  type: 'room_avatar_changed'
+  room_id: number
+  avatar: string
+}
+
 export interface ProfileUpdatedResponse {
   type: 'profile_updated'
   user_id: number
@@ -598,6 +610,7 @@ export type ServerMessage =
   | MessageEditedResponse
   | RoomClearedResponse
   | RoomLockChangedResponse
+  | RoomAvatarChangedResponse
   | ProfileUpdatedResponse
   | IntimacyStartResponse
   | IntimacyCompleteResponse

@@ -8,6 +8,7 @@ export interface UserInfo {
   avatar: string
   token: string
   tokenDeadline?: number
+  role?: 'user' | 'admin'
 }
 
 export interface LoginCredentials {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
+import { v2Toast as message } from '@/v2/composables/useV2Feedback'
 import { karaokeOnlineSongs, karaokeImportOnline } from '@/apis/karaoke'
 
 interface Props {

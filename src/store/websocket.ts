@@ -18,6 +18,7 @@ import type {
   MessageEditedResponse,
   RoomClearedResponse,
   RoomLockChangedResponse,
+  RoomAvatarChangedResponse,
   IntimacyStartResponse,
   IntimacyCompleteResponse,
   IntimacyResetResponse,
@@ -133,6 +134,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
     'message_burned',
     'room_cleared',
     'room_lock_changed',
+    'room_avatar_changed',
     'profile_updated',
     'intimacy_restart'
   ])
@@ -166,6 +168,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
   let onRoomCleared: ((data: RoomClearedResponse) => void) | null = null
   let onAdminChanged: ((data: AdminChangedResponse) => void) | null = null
   let onRoomLockChanged: ((data: RoomLockChangedResponse) => void) | null = null
+  let onRoomAvatarChanged: ((data: RoomAvatarChangedResponse) => void) | null = null
   let onIntimacyStart: ((data: IntimacyStartResponse) => void) | null = null
   let onIntimacyComplete: ((data: IntimacyCompleteResponse) => void) | null = null
   let onIntimacyReset: ((data: IntimacyResetResponse) => void) | null = null
@@ -690,6 +693,10 @@ export const useWebSocketStore = defineStore('websocket', () => {
     return send({ type: 'room_lock_changed', lock })
   }
 
+  function broadcastRoomAvatarChanged(avatar: string) {
+    return send({ type: 'room_avatar_changed', avatar })
+  }
+
   /**
    * 广播房间消息恢复（复用 room_cleared 事件）
    */
@@ -958,6 +965,10 @@ export const useWebSocketStore = defineStore('websocket', () => {
         if (onRoomLockChanged) {
           onRoomLockChanged(data)
         }
+        break
+
+      case 'room_avatar_changed':
+        onRoomAvatarChanged?.(data)
         break
 
       case 'profile_updated':
@@ -1427,6 +1438,10 @@ export const useWebSocketStore = defineStore('websocket', () => {
     onRoomLockChanged = callback
   }
 
+  function setOnRoomAvatarChanged(callback: typeof onRoomAvatarChanged) {
+    onRoomAvatarChanged = callback
+  }
+
   function setOnIntimacyStart(callback: typeof onIntimacyStart) {
     onIntimacyStart = callback
   }
@@ -1486,6 +1501,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
     onRoomCleared = null
     onAdminChanged = null
     onRoomLockChanged = null
+    onRoomAvatarChanged = null
     onIntimacyStart = null
     onIntimacyComplete = null
     onIntimacyReset = null
@@ -1588,6 +1604,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
     broadcastMessageEdited,
     broadcastRoomCleared,
     broadcastRoomLockChanged,
+    broadcastRoomAvatarChanged,
     broadcastRoomRestored,
     restartIntimacy,
     broadcastProfileUpdated,
@@ -1643,6 +1660,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
     setOnRoomCleared,
     setOnAdminChanged,
     setOnRoomLockChanged,
+    setOnRoomAvatarChanged,
     setOnIntimacyStart,
     setOnIntimacyComplete,
     setOnIntimacyReset,

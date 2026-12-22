@@ -198,7 +198,6 @@ import {
 } from '@/apis/admin'
 import {
   clearRoomMessages,
-  getDeletedMessagesCount,
   restoreRoomMessages
 } from '@/apis/room'
 import type {
@@ -218,6 +217,8 @@ type ManagerTab = 'active' | 'soft_clear' | 'burn' | 'other'
 const props = defineProps<{
   open: boolean
   room: RoomSummary | null
+  messageStats: DeletedMessageStats
+  refreshStats: () => Promise<void>
 }>()
 
 const emit = defineEmits<{
@@ -227,19 +228,8 @@ const emit = defineEmits<{
 
 const PAGE_SIZE = 20
 
-const emptyStats = (): DeletedMessageStats => ({
-  count: 0,
-  active: 0,
-  soft_clear: 0,
-  burn: 0,
-  recall: 0,
-  admin_delete: 0,
-  legacy: 0,
-  other_deleted: 0
-})
-
 const activeTab = ref<ManagerTab>('active')
-const stats = ref<DeletedMessageStats>(emptyStats())
+const stats = computed(() => props.messageStats)
 const messages = ref<AdminMessage[]>([])
 const page = ref(1)
 const total = ref(0)
@@ -280,14 +270,6 @@ const emptyText = computed(() => {
 
 const close = () => emit('update:open', false)
 
-function normalizeStats(data?: Partial<DeletedMessageStats>): DeletedMessageStats {
-  const next = emptyStats()
-  for (const key of Object.keys(next) as (keyof DeletedMessageStats)[]) {
-    next[key] = Number(data?.[key]) || 0
-  }
-  return next
-}
-
 function currentQuery(roomId: number): MessageQuery {
   const base = { room_id: roomId, page: page.value, page_size: PAGE_SIZE }
   if (activeTab.value === 'active') {
@@ -300,19 +282,6 @@ function currentQuery(roomId: number): MessageQuery {
     return { ...base, deleted: 'deleted', delete_source: 'burn' }
   }
   return { ...base, deleted: 'deleted', delete_group: 'other' }
-}
-
-async function refreshStats() {
-  const roomId = props.room?.id
-  if (!roomId) return
-  try {
-    const result = await getDeletedMessagesCount(roomId)
-    if (result.code === 0 && props.room?.id === roomId) {
-      stats.value = normalizeStats(result.data)
-    }
-  } catch {
-    // 列表请求会给出可见的错误状态，这里静默避免重复提示。
-  }
 }
 
 async function loadMessages() {
@@ -354,9 +323,8 @@ async function resetAndLoad() {
   selectedIds.value = []
   messages.value = []
   total.value = 0
-  stats.value = emptyStats()
   loadError.value = ''
-  await Promise.all([refreshStats(), loadMessages()])
+  await Promise.all([props.refreshStats(), loadMessages()])
 }
 
 function switchTab(tab: ManagerTab) {
@@ -387,7 +355,7 @@ function togglePageSelection(event: Event) {
 
 async function refreshAfterChange() {
   selectedIds.value = []
-  await Promise.all([refreshStats(), loadMessages()])
+  await Promise.all([props.refreshStats(), loadMessages()])
 }
 
 function emitChange(operation: MessageManagerOperation, ids: number[], affected: number) {

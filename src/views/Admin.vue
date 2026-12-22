@@ -11,6 +11,9 @@ import {
 import { useDarkMode } from '@/composables/useDarkMode'
 import { adminApi, AdminApiError } from '@/apis/admin'
 import V2Select from '@/v2/components/base/V2Select.vue'
+import V2RoomAvatar from '@/v2/components/base/V2RoomAvatar.vue'
+import V2RoomAvatarPicker from '@/v2/components/base/V2RoomAvatarPicker.vue'
+import { v2Toast } from '@/v2/composables/useV2Feedback'
 import type {
   AdminSession, AdminOverview, AdminPage, AdminMessage, AdminUser, AdminToken,
   AdminRoom, AdminRoomDetail, AdminEvent, AdminMutationResult, MessageAction, MessageDeleteSource, MessageQuery, TokenQuery,
@@ -82,6 +85,11 @@ const messageStatusOptions: SelectOption[] = [
   { label: '回收站', value: 'deleted' },
   { label: '全部消息', value: 'all' },
 ]
+const userRoleOptions: SelectOption[] = [
+  { label: '全部角色', value: '' },
+  { label: '普通用户', value: 'user' },
+  { label: '管理员', value: 'admin' },
+]
 const deleteSourceOptions: SelectOption[] = [
   { label: '全部来源', value: 'all' },
   { label: '用户焚毁', value: 'burn' },
@@ -116,10 +124,10 @@ const backupSettings = ref<AdminBackupSettings | null>(null)
 const backupForm = reactive({ enabled: false, interval_minutes: 1440, retention_count: 14 })
 const page = ref(1), pageSize = ref(20), total = ref(0)
 const loading = ref(false), refreshing = ref(false), busy = ref(false)
-const loadError = ref(''), backupError = ref(''), notice = ref('')
+const loadError = ref(''), backupError = ref('')
 const selected = ref<number[]>([])
 const defaults = () => ({
-  keyword: '', room_id: '', user_id: '', deleted_by: '', id: '', type: '', from: '', to: '',
+  keyword: '', room_id: '', user_id: '', deleted_by: '', id: '', role: '', type: '', from: '', to: '',
   deleted: 'active' as MessageQuery['deleted'], deleteSource: 'all' as 'all' | MessageDeleteSource,
   state: 'all' as TokenQuery['state'],
 })
@@ -136,7 +144,13 @@ const detailMode = ref<'message' | 'room' | 'user' | 'event' | null>(null)
 const detailMessage = ref<AdminMessage | null>(null), detailUser = ref<AdminUser | null>(null)
 const detailRoom = ref<AdminRoomDetail | null>(null), detailEvent = ref<AdminEvent | null>(null)
 const detailRoomId = ref(0), detailLoading = ref(false), detailError = ref('')
-const roomEdit = reactive({ name: '', description: '', lock: false })
+const roomEdit = reactive({ name: '', description: '', avatar: 'auto', lock: false })
+const roomMessages = ref<AdminMessage[]>([])
+const roomMessageTotal = ref(0), roomMessagePage = ref(1), roomMessageLoading = ref(false)
+const roomMessageError = ref(''), roomMessageStatus = ref<string>('all'), roomMessageType = ref<string>('')
+const expandedRoomMessageId = ref<number | null>(null)
+const roomMessageLastPage = computed(() => Math.max(1, Math.ceil(roomMessageTotal.value / 8)))
+let roomMessageSeq = 0
 const confirmation = shallowRef<Confirmation | null>(null)
 const confirmStep = ref(1), confirmInput = ref(''), actionError = ref(''), confirmationChoices = ref<Record<string, boolean>>({})
 const loadedTabs = reactive<Record<Tab, boolean>>({
@@ -248,7 +262,7 @@ function clearData() {
 }
 function handleDenied(error: unknown) {
   if (!(error instanceof AdminApiError) || !error.forbidden) return false
-  auth.value = 'denied'; session.value = null; loading.value = false; refreshing.value = false; notice.value = ''; backupError.value = ''
+  auth.value = 'denied'; session.value = null; loading.value = false; refreshing.value = false; backupError.value = ''
   detailMode.value = null; confirmation.value = null; ++listSeq; ++detailSeq; clearData()
   return true
 }
@@ -325,7 +339,11 @@ async function loadData(quiet = false) {
           from: appliedFilters.from || undefined, to: appliedFilters.to || undefined }), messages, seq)
         break
       case 'users':
-        acceptPage(await adminApi.users({ ...query, keyword: appliedFilters.keyword || undefined, id: optionalId(appliedFilters.id) }), users, seq)
+        acceptPage(await adminApi.users({
+          ...query, keyword: appliedFilters.keyword || undefined,
+          id: optionalId(appliedFilters.id),
+          role: appliedFilters.role ? appliedFilters.role as 'user' | 'admin' : undefined,
+        }), users, seq)
         break
       case 'rooms':
         acceptPage(await adminApi.rooms({ ...query, keyword: appliedFilters.keyword || undefined }), rooms, seq)
@@ -365,7 +383,6 @@ function refreshCurrent() { void loadData(true) }
 function applyFilters() {
   Object.assign(appliedFilters, { ...filters })
   selected.value = []
-  notice.value = ''
   if (page.value !== 1) page.value = 1
   else scheduleDataLoad()
 }
@@ -374,21 +391,63 @@ function resetFilters() {
   Object.assign(filters, next)
   Object.assign(appliedFilters, next)
   selected.value = []
-  notice.value = ''
   if (page.value !== 1) page.value = 1
   else scheduleDataLoad()
 }
 function selectPage() { selected.value = allSelected.value ? [] : messages.value.map(row => row.id) }
-function closeDetail() { if (!busy.value) { detailMode.value = null; ++detailSeq } }
+function closeDetail() { if (!busy.value) { detailMode.value = null; ++detailSeq; ++roomMessageSeq } }
+async function loadRoomMessages(roomId = detailRoomId.value) {
+  if (!roomId) return
+  const seq = ++roomMessageSeq
+  roomMessageLoading.value = true
+  roomMessageError.value = ''
+  try {
+    const result = await adminApi.messages({
+      page: roomMessagePage.value,
+      page_size: 8,
+      room_id: roomId,
+      deleted: roomMessageStatus.value as MessageQuery['deleted'],
+      ...(roomMessageType.value ? { type: Number(roomMessageType.value) } : {}),
+    })
+    if (!alive || seq !== roomMessageSeq || detailMode.value !== 'room' || detailRoomId.value !== roomId) return
+    roomMessages.value = result.list
+    roomMessageTotal.value = result.total
+  } catch (error) {
+    if (alive && seq === roomMessageSeq && !handleDenied(error)) roomMessageError.value = errorText(error)
+  } finally {
+    if (seq === roomMessageSeq) roomMessageLoading.value = false
+  }
+}
+function reloadRoomMessages() {
+  roomMessagePage.value = 1
+  expandedRoomMessageId.value = null
+  void loadRoomMessages()
+}
+function changeRoomMessagePage(delta: number) {
+  const next = roomMessagePage.value + delta
+  if (next < 1 || next > roomMessageLastPage.value || roomMessageLoading.value) return
+  roomMessagePage.value = next
+  expandedRoomMessageId.value = null
+  void loadRoomMessages()
+}
 async function openRoom(id: number) {
   const seq = ++detailSeq
+  ++roomMessageSeq
   detailMode.value = 'room'; detailRoomId.value = id; detailRoom.value = null
   detailLoading.value = true; detailError.value = ''
+  roomMessages.value = []; roomMessageTotal.value = 0; roomMessagePage.value = 1
+  expandedRoomMessageId.value = null
+  roomMessageStatus.value = 'all'; roomMessageType.value = ''; roomMessageError.value = ''
+  roomMessageLoading.value = true
+  void loadRoomMessages(id)
   try {
     const result = await adminApi.room(id)
     if (!alive || seq !== detailSeq) return
     detailRoom.value = result
-    Object.assign(roomEdit, { name: result.name, description: result.description || '', lock: !!result.lock })
+    Object.assign(roomEdit, {
+      name: result.name, description: result.description || '',
+      avatar: result.avatar || 'auto', lock: !!result.lock,
+    })
   } catch (error) {
     if (alive && seq === detailSeq && !handleDenied(error)) detailError.value = errorText(error)
   } finally { if (alive && seq === detailSeq) detailLoading.value = false }
@@ -464,10 +523,10 @@ async function performAction() {
     if (!config.keepDetail) { detailMode.value = null; ++detailSeq }
     const affected = result && typeof result === 'object' && 'affected' in result
       ? Number(result.affected) : undefined
-    notice.value = (typeof config.successMessage === 'function'
+    v2Toast.success((typeof config.successMessage === 'function'
       ? config.successMessage(result)
       : config.successMessage)
-      || (affected === undefined ? '操作已完成' : `操作已完成，影响 ${affected} 条记录`)
+      || (affected === undefined ? '操作已完成' : `操作已完成，影响 ${affected} 条记录`))
   } catch (error) {
     if (alive && !handleDenied(error)) actionError.value = errorText(error)
   } finally { if (alive) busy.value = false }
@@ -591,6 +650,7 @@ function actOnMessages(action: MessageAction) {
 }
 function changeUserStatus(user: AdminUser) {
   const status = user.status === 1 ? 0 : 1
+  if (status === 0 && user.role === 'admin') return
   ask({ title: `${status ? '启用' : '禁用'}用户`, danger: status === 0,
     description: `将用户「${user.nick_name}」（ID ${user.id}）状态改为${status ? '启用' : '禁用'}。`,
     note: user.id === session.value?.id ? '这是当前管理员账号，修改状态可能影响你自己的访问。' : '仅修改此账号状态，不删除用户记录。',
@@ -622,6 +682,45 @@ function changeUserStatus(user: AdminUser) {
       }
       return result
     } })
+}
+function changeUserRole(user: AdminUser) {
+  const role = user.role === 'admin' ? 'user' : 'admin'
+  if (user.id === session.value?.id) return
+  ask({
+    title: role === 'admin' ? '授予管理员角色' : '取消管理员角色',
+    danger: role === 'user',
+    description: `将用户「${user.nick_name}」（ID ${user.id}）设为${role === 'admin' ? '管理员' : '普通用户'}。`,
+    note: role === 'admin'
+      ? '管理员可进入运营后台并使用权限接口；角色保存在账号的 role 字段，不创建额外账号表。'
+      : '取消管理员角色后会立即撤销该账号的全部登录会话，管理入口随之下线。',
+    successMessage: `用户「${user.nick_name}」已设为${role === 'admin' ? '管理员' : '普通用户'}${role === 'user' ? '，关联会话已撤销' : ''}`,
+    run: async () => {
+      const result = await adminApi.userRole(user.id, role)
+      const target = users.value.find(row => row.id === user.id) || user
+      target.role = role
+      if (role === 'user') {
+        target.active_token_count = 0
+        target.latest_token_renewable = false
+        target.latest_token_current = false
+        target.recent_token_renewable = false
+        target.recent_token_current = false
+        for (const token of tokens.value) {
+          if (token.user_id !== user.id) continue
+          if (token.effective_status === 'active' || token.renewable) {
+            if (token.effective_status === 'active') {
+              token.status = 'revoked'
+              token.effective_status = 'inactive'
+              token.latest = false
+            }
+            token.renewable = false
+            token.revoked_reason = 'role_changed'
+          }
+        }
+        invalidateOverview()
+      }
+      return result
+    },
+  })
 }
 function revokeUser(user: AdminUser) {
   if (user.id === session.value?.id) return
@@ -727,9 +826,12 @@ function cleanupTokens() {
 function saveRoom() {
   const room = detailRoom.value
   if (!room || !roomEdit.name.trim()) return
-  const data = { name: roomEdit.name.trim(), description: roomEdit.description, lock: (roomEdit.lock ? 1 : 0) as 0 | 1 }
+  const data = {
+    name: roomEdit.name.trim(), description: roomEdit.description,
+    avatar: roomEdit.avatar, lock: (roomEdit.lock ? 1 : 0) as 0 | 1,
+  }
   ask({ title: '保存房间设置', description: `更新房间「${room.name}」（ID ${room.id}）。`,
-    detail: text({ 名称: data.name, 简介: data.description, 锁定: data.lock ? '是' : '否' }),
+    detail: text({ 名称: data.name, 简介: data.description, 房间头像: data.avatar, 锁定: data.lock ? '是' : '否' }),
     keepDetail: true,
     successMessage: `房间「${data.name}」配置已更新，列表与详情已同步`,
     run: async () => {
@@ -737,7 +839,7 @@ function saveRoom() {
       Object.assign(room, data)
       const listRow = rooms.value.find(row => row.id === room.id)
       if (listRow) Object.assign(listRow, data)
-      Object.assign(roomEdit, { name: data.name, description: data.description, lock: Boolean(data.lock) })
+      Object.assign(roomEdit, { name: data.name, description: data.description, avatar: data.avatar, lock: Boolean(data.lock) })
       return result
     } })
 }
@@ -810,10 +912,10 @@ function saveBackupSettings() {
     retention_count: Number(backupForm.retention_count),
   }
   if (!Number.isInteger(data.interval_minutes) || data.interval_minutes < 15 || data.interval_minutes > 43200) {
-    notice.value = ''; backupError.value = '备份周期必须是 15–43200 分钟的整数'; return
+    backupError.value = '备份周期必须是 15–43200 分钟的整数'; return
   }
   if (!Number.isInteger(data.retention_count) || data.retention_count < 1 || data.retention_count > 365) {
-    notice.value = ''; backupError.value = '保留数量必须是 1–365 的整数'; return
+    backupError.value = '保留数量必须是 1–365 的整数'; return
   }
   backupError.value = ''
   ask({
@@ -922,7 +1024,6 @@ watch(tab, () => {
   pendingTokenUserFilter = null
   selected.value = []
   closeDetail()
-  notice.value = ''
   backupError.value = ''
   stopBackupPoll()
   if (page.value !== 1) page.value = 1
@@ -1074,12 +1175,6 @@ onUnmounted(() => {
       </section>
 
       <section v-else class="admin-content" :aria-label="currentTab.label">
-        <p v-if="notice" class="notice-banner" role="status">
-          <font-awesome-icon :icon="faCheckCircle" aria-hidden="true" />
-          <span>{{ notice }}</span>
-          <button type="button" aria-label="关闭提示" @click="notice = ''"><font-awesome-icon :icon="faTimes" /></button>
-        </p>
-
         <div v-if="tab === 'messages'" class="bulk-card">
           <div class="bulk-copy">
             <span>已选 <strong>{{ selected.length }}</strong> 条 · 仅当前页</span>
@@ -1127,6 +1222,10 @@ onUnmounted(() => {
             </label>
             <label v-if="tab === 'users'" class="field">
               <span>用户 ID</span><input v-model="filters.id" inputmode="numeric" placeholder="全部用户" />
+            </label>
+            <label v-if="tab === 'users'" class="field">
+              <span>账号角色</span>
+              <V2Select v-model="filters.role" class="admin-select" :options="userRoleOptions" aria-label="账号角色" />
             </label>
             <template v-if="tab === 'messages'">
               <label class="field">
@@ -1318,11 +1417,15 @@ onUnmounted(() => {
                 </tbody>
               </table>
               <table v-else-if="tab === 'users'" class="users-table">
-                <thead><tr><th>用户 / ID</th><th>状态 / 封禁</th><th>有效会话 / 最新签发 / 最近使用</th><th>注册时间</th><th>操作</th></tr></thead>
+                <thead><tr><th>用户 / ID</th><th>角色 / 状态 / 封禁</th><th>有效会话 / 最新签发 / 最近使用</th><th>注册时间</th><th>操作</th></tr></thead>
                 <tbody>
                   <tr v-for="row in users" :key="row.id">
-                    <td><strong class="clip">{{ row.nick_name }}</strong><small>{{ row.id }} {{ row.id === session?.id ? '· 当前管理员' : '' }}</small></td>
-                    <td><span class="status-pill" :class="row.status === 1 ? 'is-success' : 'is-danger'">{{ row.status === 1 ? '启用' : '禁用' }}</span><small>{{ row.is_ban ? '已封禁' : '未封禁' }}</small></td>
+                    <td><strong class="clip">{{ row.nick_name }}</strong><small>{{ row.id }} {{ row.id === session?.id ? '· 当前账号' : '' }}</small></td>
+                    <td>
+                      <span class="status-pill" :class="row.role === 'admin' ? 'is-neutral' : 'is-success'">{{ row.role === 'admin' ? '管理员' : '普通用户' }}</span>
+                      <span class="status-pill" :class="row.status === 1 ? 'is-success' : 'is-danger'">{{ row.status === 1 ? '启用' : '禁用' }}</span>
+                      <small>{{ row.is_ban ? '已封禁' : '未封禁' }}</small>
+                    </td>
                     <td>
                       <span class="status-pill" :class="Number(row.active_token_count || 0) > 0 ? 'is-success' : 'is-neutral'">{{ Number(row.active_token_count || 0) }} 个有效会话</span>
                       <template v-if="row.latest_token_ref">
@@ -1338,7 +1441,8 @@ onUnmounted(() => {
                       <div class="action-group">
                         <button class="btn small" type="button" :disabled="busy" @click="viewUserTokens(row)"><font-awesome-icon :icon="faKey" aria-hidden="true" /><span>查看令牌</span></button>
                         <button class="btn small" type="button" :disabled="busy" @click="detailUser = row; detailMode = 'user'"><font-awesome-icon :icon="faEye" aria-hidden="true" /><span>详情</span></button>
-                        <button class="btn small" :class="{ 'danger-soft': row.status === 1 }" type="button" :disabled="busy" @click="changeUserStatus(row)"><font-awesome-icon :icon="faLock" aria-hidden="true" /><span>{{ row.status === 1 ? '禁用' : '启用' }}</span></button>
+                        <button class="btn small" :class="{ 'danger-soft': row.status === 1 }" type="button" :disabled="busy || (row.status === 1 && row.role === 'admin')" :title="row.status === 1 && row.role === 'admin' ? '请先取消管理员角色再禁用' : ''" @click="changeUserStatus(row)"><font-awesome-icon :icon="faLock" aria-hidden="true" /><span>{{ row.status === 1 ? '禁用' : '启用' }}</span></button>
+                        <button class="btn small" type="button" :disabled="busy || row.id === session?.id" @click="changeUserRole(row)"><font-awesome-icon :icon="faShieldHalved" aria-hidden="true" /><span>{{ row.role === 'admin' ? '设为普通用户' : '设为管理员' }}</span></button>
                         <button class="btn small danger-soft" type="button" :disabled="busy || row.id === session?.id" :title="row.id === session?.id ? '不能整批撤销自己的令牌' : '撤销该用户全部有效 JWT 登录会话'" @click="revokeUser(row)"><font-awesome-icon :icon="faKey" aria-hidden="true" /><span>撤销全部登录令牌</span></button>
                       </div>
                     </td>
@@ -1349,7 +1453,12 @@ onUnmounted(() => {
                 <thead><tr><th>房间 / ID</th><th>房主</th><th>属性</th><th>成员 / 消息 / 已删除</th><th>创建时间</th><th>操作</th></tr></thead>
                 <tbody>
                   <tr v-for="row in rooms" :key="row.id">
-                    <td><strong class="clip">{{ row.name }}</strong><small>ID {{ row.id }}</small></td>
+                    <td>
+                      <span class="room-name-cell">
+                        <V2RoomAvatar :avatar="row.avatar" :name="row.name" :size="30" :radius="9" />
+                        <span><strong class="clip">{{ row.name }}</strong><small>ID {{ row.id }}</small></span>
+                      </span>
+                    </td>
                     <td><span class="clip">{{ row.owner_name }}</span><small>{{ row.owner_id }}</small></td>
                     <td><span class="status-pill" :class="row.status === 1 ? 'is-success' : 'is-danger'">{{ roomStatus(row.status) }}</span><small>{{ row.private ? '私密' : '公开' }} · {{ row.lock ? '锁定' : '未锁定' }} · {{ roomType(row.room_type) }}</small></td>
                     <td><span class="number-pair">{{ row.member_count }} / {{ row.message_count }} / {{ row.deleted_count }}</span><small>成员 / 消息 / 已删除</small></td>
@@ -1453,7 +1562,7 @@ onUnmounted(() => {
           <h3>内容</h3><pre>{{ text(detailMessage.content) }}</pre><h3>文件元数据</h3><pre>{{ text(detailMessage.file_info) }}</pre><h3>扩展数据</h3><pre>{{ text(detailMessage.extra_data) }}</pre>
         </template>
         <template v-else-if="detailMode === 'user' && detailUser">
-          <p>{{ detailUser.nick_name }} · ID {{ detailUser.id }}</p><p class="muted">状态：{{ detailUser.status === 1 ? '启用' : '禁用' }} · {{ detailUser.is_ban ? '已封禁' : '未封禁' }} · 注册：{{ time(detailUser.create_time) }}</p>
+          <p>{{ detailUser.nick_name }} · ID {{ detailUser.id }} · {{ detailUser.role === 'admin' ? '管理员' : '普通用户' }}</p><p class="muted">状态：{{ detailUser.status === 1 ? '启用' : '禁用' }} · {{ detailUser.is_ban ? '已封禁' : '未封禁' }} · 注册：{{ time(detailUser.create_time) }}</p>
           <h3>签名</h3><pre>{{ text(detailUser.sign) }}</pre><h3>头像地址（纯文本）</h3><pre>{{ text(detailUser.avatar) }}</pre>
         </template>
         <template v-else-if="detailMode === 'event' && detailEvent">
@@ -1463,13 +1572,95 @@ onUnmounted(() => {
           <p v-if="detailLoading" role="status">正在加载房间与关联记录…</p>
           <div v-else-if="detailError"><p class="danger" role="alert">{{ detailError }}</p><button class="btn" @click="openRoom(detailRoomId)">重试</button></div>
           <template v-else-if="detailRoom">
-            <p>房间：{{ detailRoom.name }} · ID {{ detailRoom.id }}</p><p class="muted">房主：{{ detailRoom.owner_name }}（{{ detailRoom.owner_id }}）</p>
+            <div class="room-detail-heading">
+              <V2RoomAvatar :avatar="detailRoom.avatar" :name="detailRoom.name" :size="42" :radius="13" />
+              <div><strong>{{ detailRoom.name }}</strong><small>房间 ID {{ detailRoom.id }} · 房主 {{ detailRoom.owner_name }}（{{ detailRoom.owner_id }}）</small></div>
+            </div>
             <p class="muted">{{ detailRoom.private ? '私密' : '公开' }} · {{ roomType(detailRoom.room_type) }} · {{ roomStatus(detailRoom.status) }} · 创建 {{ time(detailRoom.create_time) }}</p>
             <form class="room-form" @submit.prevent="saveRoom"><fieldset :disabled="busy">
-              <label class="field">房间名称<input v-model="roomEdit.name" required /></label><label class="field">房间简介<textarea v-model="roomEdit.description" rows="3" /></label>
+              <div class="room-form-grid">
+                <label class="field">房间名称<input v-model="roomEdit.name" required /></label>
+                <label class="field">房间简介<textarea v-model="roomEdit.description" rows="3" /></label>
+              </div>
+              <div class="field">
+                <span>房间头像</span>
+                <V2RoomAvatarPicker v-model="roomEdit.avatar" :name="roomEdit.name" aria-label="选择房间头像" />
+              </div>
               <label class="check"><input v-model="roomEdit.lock" type="checkbox" />锁定房间</label><button class="btn primary" :disabled="busy || !roomEdit.name.trim()">保存设置</button>
             </fieldset></form>
             <h3>关联记录（加载时快照）</h3><dl class="counts"><div v-for="[key, label] in countLabels" :key="key"><dt>{{ label }}</dt><dd>{{ detailRoom.counts[key] }}</dd></div></dl>
+            <section class="room-history" aria-label="房间全部聊天记录">
+              <div class="room-history-head">
+                <div>
+                  <h3>全部聊天记录</h3>
+                  <p class="muted">共 {{ roomMessageTotal }} 条，包含正常消息和已软删除记录，可直接查看全文。</p>
+                </div>
+              </div>
+              <div class="room-history-filters">
+                <label class="field">
+                  <span>消息类型</span>
+                  <V2Select
+                    v-model="roomMessageType"
+                    class="admin-select"
+                    :options="messageTypeOptions"
+                    aria-label="房间消息类型"
+                    @update:model-value="reloadRoomMessages"
+                  />
+                </label>
+                <label class="field">
+                  <span>消息状态</span>
+                  <V2Select
+                    v-model="roomMessageStatus"
+                    class="admin-select"
+                    :options="messageStatusOptions"
+                    aria-label="房间消息状态"
+                    @update:model-value="reloadRoomMessages"
+                  />
+                </label>
+              </div>
+              <p v-if="roomMessageLoading" class="room-history-state">正在加载聊天记录…</p>
+              <p v-else-if="roomMessageError" class="room-history-state danger" role="alert">
+                {{ roomMessageError }}
+                <button type="button" class="btn small" @click="loadRoomMessages()">重试</button>
+              </p>
+              <div v-else-if="roomMessages.length" class="table-scroll room-history-table-wrap" tabindex="0" role="region" aria-label="房间全部聊天记录，可水平滚动">
+                <table class="room-history-table">
+                  <thead><tr><th>ID / 状态 / 删除人</th><th>发送者</th><th>类型 / 内容</th><th>时间 / 已读</th><th>操作</th></tr></thead>
+                  <tbody>
+                    <template v-for="item in roomMessages" :key="item.id">
+                      <tr>
+                        <td>
+                          <strong class="row-id">#{{ item.id }}</strong>
+                          <span class="status-pill" :class="isDeleted(item) ? 'is-danger' : 'is-success'">{{ deleteSourceLabel(item) }}</span>
+                          <small v-if="isDeleted(item)">{{ deleterLabel(item) }}</small>
+                        </td>
+                        <td>{{ item.nick_name || '未知用户' }}<small>ID {{ item.user_id }}</small></td>
+                        <td><small>{{ messageType(item.message_type) }}</small><span class="clip">{{ text(item.content).slice(0, 100) }}</span></td>
+                        <td>{{ time(item.create_time) }}<small>已读 {{ item.read_count }}</small></td>
+                        <td>
+                          <button type="button" class="btn small" :aria-expanded="expandedRoomMessageId === item.id" @click="expandedRoomMessageId = expandedRoomMessageId === item.id ? null : item.id">
+                            {{ expandedRoomMessageId === item.id ? '收起' : '全文' }}
+                          </button>
+                        </td>
+                      </tr>
+                      <tr v-if="expandedRoomMessageId === item.id" class="room-history-detail">
+                        <td colspan="5">
+                          <pre>{{ text(item.content) }}</pre>
+                          <p v-if="item.file_info" class="muted">文件 / 媒体元数据：{{ text(item.file_info) }}</p>
+                          <p v-if="item.extra_data" class="muted">扩展数据：{{ text(item.extra_data) }}</p>
+                        </td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+              <p v-else class="room-history-state">没有符合条件的聊天记录</p>
+              <div v-if="roomMessageTotal > 8" class="pagination room-history-pager">
+                <span class="muted">第 {{ roomMessagePage }} / {{ roomMessageLastPage }} 页 · 共 {{ roomMessageTotal }} 条</span>
+                <button type="button" class="btn small" :disabled="roomMessageLoading || roomMessagePage <= 1" @click="changeRoomMessagePage(-1)">上一页</button>
+                <button type="button" class="btn small" :disabled="roomMessageLoading || roomMessagePage >= roomMessageLastPage" @click="changeRoomMessagePage(1)">下一页</button>
+              </div>
+            </section>
             <h3>成员</h3><div v-if="detailRoom.members.length" class="table-scroll" tabindex="0" role="region" aria-label="房间成员，可水平滚动"><table><thead><tr><th>用户 / ID</th><th>状态</th><th>加入时间</th><th>操作</th></tr></thead><tbody><tr v-for="member in detailRoom.members" :key="member.user_id"><td>{{ member.nick_name }}<small>{{ member.user_id }}</small></td><td>{{ member.status === 1 ? '在房' : '已离开' }}</td><td>{{ time(member.join_time) }}</td><td><button class="btn danger-soft small" :disabled="busy" @click="removeRoomMember(member)"><font-awesome-icon :icon="faTrash" aria-hidden="true" /><span>移除</span></button></td></tr></tbody></table></div><p v-else class="muted">暂无成员</p>
             <h3 class="danger">删除房间</h3><p class="muted">连带删除消息、已读、成员、亲密度、K 歌会话及录音记录。不删除用户、全局曲库与收藏或物理文件。</p><button class="btn danger-soft" :disabled="busy" @click="deleteRoom"><font-awesome-icon :icon="faTrash" aria-hidden="true" /><span>永久删除此房间</span></button>
           </template>
@@ -1905,7 +2096,6 @@ onUnmounted(() => {
   overscroll-behavior: contain;
 }
 
-.notice-banner,
 .info-strip,
 .alert-row {
   display: flex;
@@ -1916,14 +2106,6 @@ onUnmounted(() => {
   font-size: 12.5px;
   line-height: 1.55;
   svg { width: 13px; height: 13px; flex: 0 0 13px; margin-top: 1px; }
-}
-
-.notice-banner {
-  margin-bottom: 14px;
-  background: var(--admin-accent-soft);
-  color: var(--admin-accent-ink);
-  > span { flex: 1; }
-  button { display: grid; width: 22px; height: 22px; flex: 0 0 22px; place-items: center; border: 0; border-radius: 6px; background: transparent; color: currentColor; cursor: pointer; }
 }
 
 .info-strip {
@@ -1937,6 +2119,10 @@ onUnmounted(() => {
   margin-bottom: 12px;
   background: var(--admin-danger-soft);
   color: var(--admin-danger);
+}
+
+.admin-page .alert-row {
+  margin: 12px 0;
 }
 
 .bulk-card {
@@ -2431,8 +2617,113 @@ td small { display: block; margin-top: 3px; line-height: 1.45; }
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 10px;
+  gap: 12px;
   .check, .btn { align-self: flex-start; }
+}
+
+.room-form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+}
+
+.room-detail-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+
+  > div {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  strong { font-size: 15px; overflow-wrap: anywhere; }
+}
+
+.room-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+
+  > span:last-child {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+}
+
+.room-history {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--admin-line-soft);
+  border-radius: 12px;
+  background: var(--admin-elevated);
+}
+
+.room-history-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+
+  > div {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+}
+
+.room-history-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.room-history-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 82px;
+  padding: 14px 10px;
+  color: var(--admin-text-3);
+  text-align: center;
+}
+
+.room-history-table-wrap {
+  border: 1px solid var(--admin-line-soft);
+  border-radius: 10px;
+  background: var(--admin-surface);
+}
+
+.room-history-table {
+  min-width: 610px;
+
+  small { display: block; margin-top: 3px; }
+  .clip { display: block; max-width: 230px; overflow: hidden; text-overflow: ellipsis; }
+}
+
+.room-history-detail {
+  background: var(--admin-elevated);
+
+  td { padding: 12px; }
+  pre { margin-bottom: 8px; }
+  p + p { margin-top: 6px; }
+}
+
+.room-history-pager {
+  padding-top: 0;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+
+  > .muted { margin-right: auto; }
 }
 
 .counts {

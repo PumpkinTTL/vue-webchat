@@ -49,7 +49,7 @@
 
 <script setup lang="ts">
 import { reactive, ref, computed, watch } from 'vue'
-import { message as antMessage } from 'ant-design-vue'
+import { v2Toast as antMessage } from '@/v2/composables/useV2Feedback'
 import { uploadAvatar, updateProfile } from '@/apis/auth'
 import { useUserStore } from '@/store/user'
 

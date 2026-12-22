@@ -1,6 +1,7 @@
 <template>
   <a-config-provider :theme="themeConfig">
     <router-view />
+    <V2FeedbackHost />
     <V2VoiceCallModal v-if="route.name !== 'Login'" />
   </a-config-provider>
 </template>
@@ -11,6 +12,8 @@ import { theme } from 'ant-design-vue'
 import { useRoute } from 'vue-router'
 import { useDarkMode } from '@/composables/useDarkMode'
 import V2VoiceCallModal from '@/v2/components/V2VoiceCallModal.vue'
+import V2FeedbackHost from '@/v2/components/base/V2FeedbackHost.vue'
+import '@/v2/styles/v2-theme.scss'
 import { getCallSnapshot, useVoiceCallStore } from '@/store/voiceCall'
 import { useWebSocketStore } from '@/store/websocket'
 

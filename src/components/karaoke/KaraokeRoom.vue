@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, nextTick, watch, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
-import { message } from 'ant-design-vue'
+import { v2Toast as message } from '@/v2/composables/useV2Feedback'
 import { useKaraokeStore } from '@/store/karaoke'
 import { useWebSocketStore } from '@/store/websocket'
 import { useUserStore } from '@/store/user'

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { message } from 'ant-design-vue'
+import { v2Toast as message } from '@/v2/composables/useV2Feedback'
 import { karaokeCreateSong } from '@/apis/karaoke'
 import V2Select from '@/v2/components/base/V2Select.vue'
 

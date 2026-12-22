@@ -14,6 +14,7 @@ export interface LoginResponse {
   id: number
   nick_name: string
   avatar: string
+  role: 'user' | 'admin'
 }
 
 export interface LoginResult {
@@ -46,6 +47,14 @@ export function logoutSession() {
 export function logoutAllSessions() {
   return request<{ code: number; msg: string; data?: { access_revoked: number; refresh_revoked: number } }>({
     url: '/auth/logout-all',
+    method: 'post'
+  })
+}
+
+/** 获取当前登录态的权威资料与账号角色，用于旧缓存自动校准。 */
+export function getUserSession() {
+  return request<{ code: number; msg?: string; data?: { id: number; nick_name: string; avatar: string; role: 'user' | 'admin' } }>({
+    url: '/user/session',
     method: 'post'
   })
 }

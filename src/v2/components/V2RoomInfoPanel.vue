@@ -16,9 +16,7 @@
         <div ref="bodyRef" class="v2-info-body">
           <!-- 1. 房间身份概览 -->
           <section class="v2-info-hero">
-            <div class="v2-info-av" :class="avatarTone">
-              {{ room.name?.charAt(0) || '房' }}
-            </div>
+            <V2RoomAvatar :avatar="room.avatar" :name="room.name" :size="56" :radius="17" class="v2-info-av" />
 
             <div class="v2-info-name-row">
               <h4>{{ room.name }}</h4>
@@ -35,6 +33,41 @@
 
             <p v-if="roomDescription" class="v2-info-desc">{{ roomDescription }}</p>
           </section>
+
+          <!-- 房间外观：房主与管理员可切换内置 SVG 头像 -->
+          <div v-if="isOwner || isAdmin" class="v2-info-group">
+            <div class="v2-info-label">房间外观</div>
+            <section class="v2-info-card">
+              <button
+                type="button"
+                class="v2-info-row is-btn"
+                :aria-expanded="showAvatarPicker"
+                @click="showAvatarPicker = !showAvatarPicker"
+              >
+                <span class="v2-info-ic" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="4" />
+                    <circle cx="9" cy="9" r="1.5" />
+                    <path d="m21 15-4.5-4.5L7 20" />
+                  </svg>
+                </span>
+                <span class="v2-info-row__label">房间头像</span>
+                <span class="v2-info-val is-summary">{{ avatarPreset.label }}</span>
+                <svg class="v2-info-chev" :class="{ 'is-open': showAvatarPicker }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m9 18 6-6-6-6" />
+                </svg>
+              </button>
+              <div v-if="showAvatarPicker" class="v2-info-avatar-picker">
+                <V2RoomAvatarPicker
+                  :model-value="room.avatar"
+                  :name="room.name"
+                  :disabled="avatarUpdating"
+                  @update:model-value="emit('update-avatar', $event)"
+                />
+                <p>选择内置图标，在线成员会自动同步。</p>
+              </div>
+            </section>
+          </div>
 
           <!-- 2. 在线与连接状态 -->
           <div class="v2-info-group">
@@ -354,6 +387,9 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { IntimacyInfo } from '@/types/intimacy'
 import type { DeletedMessageStats } from '@/types/messageDeletion'
 import { v2Confirm, v2Toast } from '@/v2/composables/useV2Feedback'
+import { roomAvatarPreset } from '@/utils/roomAvatars'
+import V2RoomAvatar from '@/v2/components/base/V2RoomAvatar.vue'
+import V2RoomAvatarPicker from '@/v2/components/base/V2RoomAvatarPicker.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -364,6 +400,7 @@ const props = withDefaults(
     wsConnected?: boolean
     isAdmin?: boolean
     isOwner?: boolean
+    avatarUpdating?: boolean
     messageStats?: DeletedMessageStats
     intimacyInfo?: IntimacyInfo | null
     encryptionRepairing?: boolean
@@ -381,6 +418,7 @@ const props = withDefaults(
     wsConnected: false,
     isAdmin: false,
     isOwner: false,
+    avatarUpdating: false,
     messageStats: () => ({
       count: 0,
       active: 0,
@@ -407,6 +445,7 @@ const emit = defineEmits<{
   'toggle-private': []
   'open-message-manager': []
   'open-member-manager': []
+  'update-avatar': [avatar: string]
   'repair-encryption': []
   'leave-room': [room: any]
 }>()
@@ -438,10 +477,9 @@ const messageSummary = computed(() => {
   return `正常 ${stats.active} 条`
 })
 
-const avatarTone = computed(() => {
-  if (isPrivate.value) return 'is-private'
-  return Number(props.room?.id) % 2 === 0 ? 'is-sage' : 'is-stone'
-})
+const avatarPreset = computed(() => roomAvatarPreset(props.room?.avatar))
+const showAvatarPicker = ref(false)
+watch(() => props.room?.id, () => { showAvatarPicker.value = false })
 
 const roomDescription = computed(() => {
   const desc = typeof props.room?.description === 'string' ? props.room.description.trim() : ''
@@ -501,6 +539,7 @@ watch(
   val => {
     if (val) {
       window.addEventListener('keydown', onKeydown)
+      showAvatarPicker.value = false
       nextTick(() => {
         if (bodyRef.value) bodyRef.value.scrollTop = 0
       })
@@ -607,27 +646,18 @@ onBeforeUnmount(() => {
 }
 
 .v2-info-av {
-  width: 56px;
-  height: 56px;
-  border-radius: 17px;
-  display: grid;
-  place-items: center;
-  font-family: var(--v2-font-serif);
-  font-size: 22px;
-  font-weight: 600;
   margin-bottom: 11px;
+}
 
-  &.is-private {
-    background: var(--v2-av-private-bg);
-    color: var(--v2-av-private-ink);
-  }
-  &.is-sage {
-    background: var(--v2-av-sage-bg);
-    color: var(--v2-av-sage-ink);
-  }
-  &.is-stone {
-    background: var(--v2-av-stone-bg);
-    color: var(--v2-av-stone-ink);
+.v2-info-avatar-picker {
+  padding: 4px 12px 12px;
+  border-top: 1px solid var(--v2-line);
+
+  p {
+    margin: 8px 2px 0;
+    color: var(--v2-ink-3);
+    font-size: 11.5px;
+    line-height: 1.5;
   }
 }
 
@@ -857,6 +887,11 @@ onBeforeUnmount(() => {
   color: var(--v2-ink-3);
   opacity: 0.7;
   flex-shrink: 0;
+  transition: transform 160ms ease;
+
+  &.is-open {
+    transform: rotate(90deg);
+  }
 }
 
 .v2-switch {

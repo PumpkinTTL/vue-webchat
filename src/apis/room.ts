@@ -12,6 +12,7 @@ export interface Room {
   id: number
   name: string
   description?: string
+  avatar?: string
   private?: number
   password?: string
   owner_id?: number
@@ -24,6 +25,7 @@ export interface Room {
 export interface CreateRoomParams {
   name: string
   description?: string
+  avatar?: string
   password?: string
   private?: 0 | 1
   room_type?: 'chat' | 'karaoke'
@@ -99,6 +101,15 @@ export function createRoom(data: CreateRoomParams) {
     url: '/room/create',
     method: 'post',
     data
+  })
+}
+
+/** 更换内置房间头像预设；仅房主或管理员可用。 */
+export function setRoomAvatar(roomId: number, avatar: string) {
+  return request<{ code: number; msg?: string; data?: { room_id: number; avatar: string } }>({
+    url: `/room/${roomId}/avatar`,
+    method: 'post',
+    data: { avatar }
   })
 }
 

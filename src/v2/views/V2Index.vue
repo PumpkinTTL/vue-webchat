@@ -250,6 +250,7 @@
           :ws-connected="wsConnected"
           :is-admin="userStore.isAdmin"
           :is-owner="isCurrentRoomOwner"
+          :avatar-updating="roomAvatarUpdating"
           :message-stats="deletedStats"
           :intimacy-info="intimacyStore.currentIntimacy"
           :encryption-status="encryptionStatus"
@@ -260,6 +261,7 @@
           @open-intimacy="openIntimacyFromInfo"
           @toggle-lock="handleToggleLock"
           @toggle-private="handleTogglePrivate"
+          @update-avatar="handleRoomAvatarChange"
           @open-message-manager="openMessageManagerFromInfo"
           @open-member-manager="openMemberManagerFromInfo"
           @repair-encryption="repairEncryption"
@@ -270,6 +272,8 @@
           v-if="currentRoom && userStore.isAdmin"
           v-model:open="showMessageManager"
           :room="currentRoom"
+          :message-stats="deletedStats"
+          :refresh-stats="updateDeletedCount"
           @changed="handleMessageManagerChanged"
         />
 
@@ -342,6 +346,11 @@
             placeholder="简单介绍一下这个房间（选填）"
           />
         </label>
+
+        <div class="v2-field">
+          <span>房间头像</span>
+          <V2RoomAvatarPicker v-model="createRoomForm.avatar" :name="createRoomForm.name" aria-label="选择新房间头像" />
+        </div>
 
         <div v-if="KARAOKE_ENABLED" class="v2-field">
           <span>房间类型</span>
@@ -473,8 +482,6 @@
       @jump="handleHistoryJump"
     />
 
-    <!-- V2 原生轻提示 / 确认框 / 图片灯箱宿主 -->
-    <V2FeedbackHost />
   </div>
 
   <!-- 亲密度升级 / 经验提示 / 羁绊上线提醒 -->
@@ -499,14 +506,15 @@
 import '@/v2/styles/v2-theme.scss'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getRoomUserCount } from '@/apis/room'
+import { getUserSession } from '@/apis/auth'
 import { getServerMessageEncryptionStatus, migrateLegacyRoomMessages } from '@/utils/roomEncryption'
 import { initializeAccountEncryption } from '@/utils/accountEncryption'
 import { v2Toast } from '@/v2/composables/useV2Feedback'
 import { useChatWorkspace } from '@/composables/useChatWorkspace'
 import { useV2Accent } from '@/v2/composables/useV2Accent'
 import V2Modal from '@/v2/components/base/V2Modal.vue'
+import V2RoomAvatarPicker from '@/v2/components/base/V2RoomAvatarPicker.vue'
 import V2Avatar from '@/v2/components/base/V2Avatar.vue'
-import V2FeedbackHost from '@/v2/components/base/V2FeedbackHost.vue'
 import V2TabBar from '@/v2/components/V2TabBar.vue'
 import V2MessagesPanel from '@/v2/components/V2MessagesPanel.vue'
 import V2MePanel from '@/v2/components/V2MePanel.vue'
@@ -566,6 +574,7 @@ const {
   replyToMessage,
   uploadProgress,
   deletedStats,
+  updateDeletedCount,
   isInputDisabled,
   totalUnreadCount,
   unreadMessageText,
@@ -594,6 +603,8 @@ const {
   handleLeaveRoomAction,
   handleToggleLock,
   handleTogglePrivate,
+  roomAvatarUpdating,
+  handleRoomAvatarChange,
   handleMessageManagerChanged,
   handleScrollChange,
   handleScrollToNewMessage,
@@ -631,13 +642,15 @@ const showMemberManager = ref(false)
 const encryptionStatus = ref<any>(null)
 const encryptionRepairing = ref(false)
 let encryptionRequestId = 0
-let encryptionRefreshTimer: ReturnType<typeof setInterval> | null = null
+let encryptionRetryTimer: ReturnType<typeof setTimeout> | undefined
+let encryptionRetries = 0
 
-const refreshEncryptionStatus = async (roomId: number, repair = false, refresh = false) => {
+const refreshEncryptionStatus = async (roomId: number, refresh = false) => {
+  clearTimeout(encryptionRetryTimer)
   const requestId = ++encryptionRequestId
-  encryptionStatus.value = { enabled: false, state: 'locked' }
+  if (!encryptionStatus.value) encryptionStatus.value = { enabled: false, state: 'locked' }
   try {
-    const server = await getServerMessageEncryptionStatus(roomId, refresh || repair)
+    const server = await getServerMessageEncryptionStatus(roomId, refresh)
     if (requestId !== encryptionRequestId) return
     encryptionStatus.value = {
       enabled: Boolean(server.enabled),
@@ -647,38 +660,62 @@ const refreshEncryptionStatus = async (roomId: number, repair = false, refresh =
       fingerprint: server.fingerprint || null,
       key_version: server.key_version,
     }
+    if (server.enabled) encryptionRetries = 0
+    return server
   } catch {
     if (requestId === encryptionRequestId) encryptionStatus.value = { enabled: false, state: 'error' }
+  } finally {
+    if (requestId === encryptionRequestId && !encryptionStatus.value?.enabled && document.visibilityState !== 'hidden') {
+      const delay = Math.min(60000, 5000 * 2 ** Math.min(encryptionRetries++, 4))
+      encryptionRetryTimer = setTimeout(retryEncryptionStatus, delay)
+    }
+  }
+}
+
+function retryEncryptionStatus() {
+  const roomId = Number(currentRoom.value?.id)
+  if (roomId && !encryptionStatus.value?.enabled && document.visibilityState !== 'hidden' && navigator.onLine) {
+    void refreshEncryptionStatus(roomId, true)
   }
 }
 
 watch(
   () => currentRoom.value?.id,
-  async roomId => {
+  roomId => {
+    clearTimeout(encryptionRetryTimer)
+    encryptionRequestId++
+    encryptionRetries = 0
     encryptionStatus.value = null
-    if (!roomId) return
-    await refreshEncryptionStatus(Number(roomId))
+    if (roomId) void refreshEncryptionStatus(Number(roomId))
   },
   { immediate: true },
 )
 
-const startEncryptionRefresh = () => {
-  if (encryptionRefreshTimer) clearInterval(encryptionRefreshTimer)
-  encryptionRefreshTimer = setInterval(() => {
-    const roomId = Number(currentRoom.value?.id || 0)
-    if (roomId && !encryptionStatus.value?.enabled) void refreshEncryptionStatus(roomId, false, true)
-  }, 5000)
-}
-
-onMounted(async () => {
-  startEncryptionRefresh()
-  const roomId = Number(currentRoom.value?.id || 0)
-  if (roomId) await refreshEncryptionStatus(roomId)
+onMounted(() => {
+  document.addEventListener('visibilitychange', retryEncryptionStatus)
+  window.addEventListener('online', retryEncryptionStatus)
+  void syncUserSession()
 })
 
+const syncUserSession = async () => {
+  try {
+    const result = await getUserSession()
+    if (result.code !== 0 || !result.data) return
+    userStore.updateUserInfo({
+      nick_name: result.data.nick_name,
+      avatar: result.data.avatar,
+      role: result.data.role,
+    })
+  } catch {
+    // 临时离线时保留本地登录态，由下一次请求或重连自然校准。
+  }
+}
+
 onBeforeUnmount(() => {
-  if (encryptionRefreshTimer) clearInterval(encryptionRefreshTimer)
-  encryptionRefreshTimer = null
+  encryptionRequestId++
+  clearTimeout(encryptionRetryTimer)
+  document.removeEventListener('visibilitychange', retryEncryptionStatus)
+  window.removeEventListener('online', retryEncryptionStatus)
 })
 
 const repairEncryption = async () => {
@@ -687,13 +724,16 @@ const repairEncryption = async () => {
   if (!roomId || !userId || encryptionRepairing.value) return
   encryptionRepairing.value = true
   try {
-    const server = await getServerMessageEncryptionStatus(roomId, true)
+    const server = await refreshEncryptionStatus(roomId, true)
+    if (roomId !== Number(currentRoom.value?.id)) return
+    if (!server) {
+      v2Toast.error('无法获取消息加密状态，请稍后重试')
+      return
+    }
     if (!server.enabled) {
-      encryptionStatus.value = { ...server, state: 'missing' }
       v2Toast.error('服务端消息加密尚未配置，请联系管理员配置独立密钥')
       return
     }
-    await refreshEncryptionStatus(roomId, false, true)
     let migrated = { updated: 0, skipped: 0 }
     try {
       migrated = await migrateLegacyRoomMessages(roomId)

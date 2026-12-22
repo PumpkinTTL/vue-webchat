@@ -15,7 +15,7 @@ export const useUserStore = defineStore('user', () => {
   const nickname = computed(() => userInfo.value?.nick_name || '')
   const avatar = computed(() => userInfo.value?.avatar || '')
   const token = computed(() => userInfo.value?.token || '')
-  const isAdmin = computed(() => userInfo.value?.id === 3306) // 管理员ID
+  const isAdmin = computed(() => userInfo.value?.role === 'admin')
 
   // 初始化用户信息（从本地存储加载）
   const initUserInfo = () => {
@@ -60,8 +60,10 @@ export const useUserStore = defineStore('user', () => {
   const updateUserInfo = (updates: Partial<UserInfo>) => {
     if (userInfo.value) {
       const saved = getUserInfo()
-      const tokenDeadline = saved?.token === userInfo.value.token ? saved.tokenDeadline : userInfo.value.tokenDeadline
-      userInfo.value = { ...userInfo.value, tokenDeadline, ...updates }
+      const latestAuth = saved && saved.id === userInfo.value.id
+        ? { token: saved.token, tokenDeadline: saved.tokenDeadline }
+        : {}
+      userInfo.value = { ...userInfo.value, ...latestAuth, ...updates }
       saveUserInfo(userInfo.value)
     }
   }

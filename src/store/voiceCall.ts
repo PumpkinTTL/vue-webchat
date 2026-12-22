@@ -207,6 +207,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let micRecoveryPending = false
   let micRecoveryTimer: ReturnType<typeof setTimeout> | null = null
   let micSwitchRequest = 0
+  let pendingMicTrack: MediaStreamTrack | null = null
+  let inputChangeWhileMuted = false
   let activeInputDeviceId = ''
   let audioDeviceInventory: MediaDeviceInfo[] = []
   let remoteAudioEl: HTMLAudioElement | null = null
@@ -307,6 +309,11 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
   function cleanupPeer() {
     callGeneration++
+    micSwitchRequest++
+    pendingMicTrack?.stop()
+    pendingMicTrack = null
+    inputChangeWhileMuted = false
+    micRecoveryPending = false
     callIceServers = null
     resumePreparing = false
     pendingResumeSignals = []
@@ -325,7 +332,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     disconnectRemoteScreenAudio()
     processingRequest++
     sidetoneRequest++
-    clearSidetoneFade()
+    releaseSidetoneGraph(false)
     if (micRecoveryTimer) { clearTimeout(micRecoveryTimer); micRecoveryTimer = null }
     stopLevelLoop()
     if (audioStatsTimer) {
@@ -364,19 +371,11 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     try {
       remoteEQ?.disconnect()
     } catch (e) {}
-    try {
-      sidetoneSource?.disconnect()
-      sidetoneGain?.disconnect()
-    } catch (e) {}
-    for (const node of sidetoneEffects) { try { node.disconnect() } catch {} }
     remoteSource = null
     remoteGain = null
     remoteLimiter = null
     remoteDirectGain = null
     remoteEQ = null
-    sidetoneSource = null
-    sidetoneGain = null
-    sidetoneEffects = []
     if (audioCtx) {
       const context = audioCtx
       audioCtx = null
@@ -683,6 +682,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         throw new Error('通话已取消')
       }
       micSessionBoosted = req.boosted
+      for (const track of req.stream.getAudioTracks()) track.enabled = !muted.value
       return req.stream
     }
 
@@ -775,12 +775,12 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       throw new Error('麦克风初始化失败')
     }
     await refreshAudioDevices()
+    if (generation !== callGeneration || !localStream) throw new Error('通话已取消')
     let track = localStream.getAudioTracks()[0]
     if (track) {
       activeInputDeviceId = String(track.getSettings?.().deviceId || '')
         || inputDevices.value.find((device) => device.label === track?.label)?.deviceId
         || ''
-      track.enabled = !muted.value
       inputLabel.value = activeInputLabel(track)
       await initializeCaptureProcessing(track)
       if (generation !== callGeneration) throw new Error('通话已取消')
@@ -811,7 +811,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     const previous = localStream
     const previousTrack = previous?.getAudioTracks()[0]
     const liveStates = ['calling', 'ringing', 'connecting', 'recovering', 'active']
-    if (!previous || !previousTrack || !liveStates.includes(state.value) || processingBusy.value) return false
+    if (!previous || !previousTrack || !liveStates.includes(state.value) || processingBusy.value || inputBusy.value) return false
 
     const previousDeviceId = String(previousTrack.getSettings?.().deviceId || '')
     if (!force && deviceId && previousTrack.readyState === 'live' && !previousTrack.muted
@@ -855,7 +855,13 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         sender = conn.getSenders().find((item) => item.track === voiceTrack)
           || conn.getTransceivers().find((item) => item.sender.track === voiceTrack)?.sender
         if (!sender) throw new Error('没有找到通话麦克风发送器')
-        await sender.replaceTrack(next)
+        // replaceTrack 异步切换期间，闭麦必须同时作用于新旧两条轨道。
+        pendingMicTrack = next
+        try {
+          await sender.replaceTrack(next)
+        } finally {
+          if (pendingMicTrack === next) pendingMicTrack = null
+        }
         if (request !== micSwitchRequest || generation !== callGeneration
           || pc !== conn || localStream !== previous) {
           if (pc === conn) await sender.replaceTrack(previousTrack).catch(() => {})
@@ -867,20 +873,24 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
       micSessionBoosted = micSessionBoosted || req.boosted
       localStream = replacement
+      previous.getTracks().forEach((track) => track.stop())
+      resetLocalMeterSource()
+      sidetoneRequest++
+      releaseSidetoneGraph(false)
       activeInputDeviceId = nextDeviceId || deviceId || ''
       watchMicTrack(next)
       await refreshAudioDevices()
+      if (localStream !== replacement || generation !== callGeneration) return false
       inputLabel.value = activeInputLabel(next)
       await initializeCaptureProcessing(next)
       if (localStream !== replacement || generation !== callGeneration) return false
-      resetLocalMeterSource()
       if (sidetone.value) void startSidetoneGraph()
-      else releaseSidetoneGraph(false)
-      previous.getTracks().forEach((track) => track.stop())
       processingError.value = fallbackNotice
       return true
     } catch {
-      replacement?.getTracks().forEach((track) => track.stop())
+      if (replacement !== localStream) replacement?.getTracks().forEach((track) => track.stop())
+      if (generation !== callGeneration) return false
+      if (replacement === localStream) return true
       processingError.value = '麦克风切换失败，已保留当前麦克风'
       return false
     } finally {
@@ -907,11 +917,11 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
   function watchMicTrack(track: MediaStreamTrack) {
     const interrupted = () => {
-      if (localStream?.getAudioTracks()[0] !== track || !isBusy.value) return
+      if (muted.value || localStream?.getAudioTracks()[0] !== track || !isBusy.value) return
       if (micRecoveryTimer) clearTimeout(micRecoveryTimer)
       micRecoveryTimer = setTimeout(() => {
         micRecoveryTimer = null
-        void recoverMicrophone()
+        if (localStream?.getAudioTracks()[0] === track) void recoverMicrophone()
       }, 1500)
     }
     track.addEventListener('ended', interrupted)
@@ -923,23 +933,25 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     const previous = localStream
     const conn = pc
     const track = previous?.getAudioTracks()[0]
-    if (!previous || !conn || !track || micRecoveryPending || processingBusy.value || document.visibilityState === 'hidden') return
+    if (muted.value || !previous || !conn || !track || micRecoveryPending || inputBusy.value || processingBusy.value || document.visibilityState === 'hidden') return
     if (track.readyState === 'live' && !track.muted) return
     micRecoveryPending = true
+    const generation = callGeneration
     try {
       await refreshAudioDevices()
+      if (muted.value || previous !== localStream || pc !== conn) return
       const target = preferredInputDevice()?.deviceId
       const recovered = await switchMicrophone(target, true)
       if (!recovered) throw new Error('麦克风恢复失败')
       if (localStream === previous || pc !== conn) return
       clearError()
     } catch {
-      if (localStream === previous) {
+      if (!muted.value && localStream === previous) {
         showErrorNotice('麦克风被系统中断，请点按恢复声音', 0)
         remotePlayBlocked.value = true
       }
     } finally {
-      micRecoveryPending = false
+      if (generation === callGeneration) micRecoveryPending = false
     }
   }
 
@@ -1367,7 +1379,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         resumeAudioContext(audioCtx).catch(() => {})
       }
       if (!audioCtx || audioCtx.state !== 'running') return
-      if (!localLevelAnalyser && localStream) {
+      if (!muted.value && !localLevelAnalyser && localStream) {
         try {
           localLevelSource = audioCtx.createMediaStreamSource(localStream)
           localLevelAnalyser = audioCtx.createAnalyser()
@@ -1511,13 +1523,12 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   }
 
   /** 选中「最好的」输出设备：优先耳机类设备，其次系统默认 */
-  async function applyBestOutput() {
+  async function applyBestOutput(devices: MediaDeviceInfo[]) {
     if (!remoteAudioEl || typeof (remoteAudioEl as any).setSinkId !== 'function') {
       outputLabel.value = '系统默认输出（该浏览器不支持切换）'
       return
     }
     try {
-      const devices = await navigator.mediaDevices.enumerateDevices()
       const outputs = devices.filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default')
 
       if (outputs.length === 0) {
@@ -1530,13 +1541,13 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       const headset = outputs.find((d) => headsetRe.test(d.label || ''))
 
       if (headset) {
-        await (remoteAudioEl as any).setSinkId(headset.deviceId)
+        if (remoteAudioEl.sinkId !== headset.deviceId) await remoteAudioEl.setSinkId(headset.deviceId)
         outputLabel.value = headset.label || '耳机'
         return
       }
 
       // 没有耳机：走系统默认（手机上是听筒/扬声器由系统决定）
-      await (remoteAudioEl as any).setSinkId('default')
+      if (remoteAudioEl.sinkId && remoteAudioEl.sinkId !== 'default') await remoteAudioEl.setSinkId('default')
       outputLabel.value = '扬声器'
     } catch (e) {
       outputLabel.value = '系统默认输出'
@@ -1546,7 +1557,11 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   async function handleDeviceChange() {
     const previouslySelected = selectedInputDeviceId.value
     const devices = await refreshAudioDevices()
-    if (isActive.value || state.value === 'connecting') void applyBestOutput()
+    if (isActive.value || state.value === 'connecting') void applyBestOutput(devices)
+    if (muted.value) {
+      inputChangeWhileMuted = true
+      return
+    }
     if (!isBusy.value || !localStream || inputBusy.value || micRecoveryPending) return
 
     const inputs = devices.filter((device) =>
@@ -2001,18 +2016,26 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
-  /** 开关麦克风 */
-  /**
-   * 开关麦克风
-   * 只用 track.enabled（业界标准做法：保持 RTP 流不断，发静音帧），
-   * 不用 replaceTrack(null)——那个在恢复时会导致对端收不到声音
-   */
+  /** 保留发送器和远端播放链路，闭麦时停掉本地监听，开麦恢复耳返偏好。 */
   function toggleMute() {
     if (!localStream) return
     muted.value = !muted.value
-    localStream.getAudioTracks().forEach((t) => {
-      t.enabled = !muted.value
-    })
+    for (const track of localStream.getAudioTracks()) track.enabled = !muted.value
+    if (pendingMicTrack) pendingMicTrack.enabled = !muted.value
+    if (muted.value) {
+      if (micRecoveryTimer) { clearTimeout(micRecoveryTimer); micRecoveryTimer = null }
+      sidetoneRequest++
+      releaseSidetoneGraph(true)
+      resetLocalMeterSource()
+    } else {
+      if (inputChangeWhileMuted) {
+        inputChangeWhileMuted = false
+        void handleDeviceChange()
+      } else {
+        void recoverMicrophone()
+      }
+      if (sidetone.value) void startSidetoneGraph()
+    }
     persistCallSnapshot()
   }
 
@@ -2051,10 +2074,11 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   }
 
   async function startSidetoneGraph() {
+    if (muted.value || !sidetone.value) return
     const request = ++sidetoneRequest
     const stream = localStream
     const ctx = await ensureAudioContext()
-    if (request !== sidetoneRequest || localStream !== stream || !sidetone.value) return
+    if (request !== sidetoneRequest || localStream !== stream || !sidetone.value || muted.value) return
     if (!ctx || ctx.state !== 'running' || !stream) {
       sidetone.value = false
       processingError.value = '耳返暂不可用，请重新点按开启'

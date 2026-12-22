@@ -46,6 +46,12 @@ export function getAccountEncryptionKeyVersions() {
   return request<{ code: number; data: AccountEncryptionKey[] }>({ url: '/user/encryption/keys', method: 'get' })
 }
 
+export function getRoomEncryptionStatus(roomId: number) {
+  return request<{ code: number; data?: Pick<RoomEncryptionBundle, 'server_message_encryption'>; msg?: string }>({
+    url: `/room/${roomId}/encryption`, method: 'get', params: { status_only: 1 }
+  })
+}
+
 export function getRoomEncryption(roomId: number) {
   return request<{ code: number; data?: RoomEncryptionBundle; msg?: string }>({
     url: `/room/${roomId}/encryption`, method: 'get'
