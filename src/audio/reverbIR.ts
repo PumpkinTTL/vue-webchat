@@ -38,6 +38,11 @@ export const REVERB_PRESETS: Record<ReverbPreset, ReverbParams> = {
 
 /** IR 时长硬上限（秒）：超过在中低端安卓上会爆音 */
 const MAX_DECAY = 2.5
+const IR_RMS = 0.1
+
+export function monitorWetScale(buffer: AudioBuffer): number {
+  return 1 / (IR_RMS * Math.sqrt(buffer.length))
+}
 
 /**
  * 生成混响 IR
@@ -109,8 +114,7 @@ function normalizeRMS(data: Float32Array): void {
   if (rms < 1e-6) return
 
   // 目标 RMS：-20dBFS 左右，既不太响也不太小
-  const target = 0.1
-  const gain = target / rms
+  const gain = IR_RMS / rms
   for (let i = 0; i < data.length; i++) {
     data[i] *= gain
   }
@@ -121,14 +125,14 @@ function normalizeRMS(data: Float32Array): void {
  */
 const irCache = new Map<string, AudioBuffer>()
 
-export function getReverbIR(ctx: BaseAudioContext, preset: ReverbPreset): AudioBuffer | null {
+export function getReverbIR(ctx: BaseAudioContext, preset: ReverbPreset, channels = REVERB_PRESETS[preset].channels): AudioBuffer | null {
   if (preset === 'off') return null
   const params = REVERB_PRESETS[preset]
-  const key = `${preset}_${ctx.sampleRate}_${params.channels}`
+  const key = `${preset}_${ctx.sampleRate}_${channels}`
   const cached = irCache.get(key)
   if (cached) return cached
 
-  const ir = generateReverbIR(ctx, params)
+  const ir = generateReverbIR(ctx, { ...params, channels })
   if (ir) irCache.set(key, ir)
   return ir
 }

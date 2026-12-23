@@ -167,7 +167,7 @@ onUnmounted(() => {
   left: $spacing-lg;
   right: $spacing-lg;
   top: $spacing-md;
-  color: $primary-color;
+  color: var(--v2-accent-ink);
   pointer-events: none;
 }
 
@@ -182,7 +182,7 @@ onUnmounted(() => {
   }
 
   .karaoke-lyrics__text--sung {
-    color: $primary-lighter;
+    color: var(--v2-accent-ink);
   }
 }
 

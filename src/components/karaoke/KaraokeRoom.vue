@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, nextTick, watch, onMounted } from 'vue'
+import { computed, ref, nextTick, watch, onUnmounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { v2Toast as message } from '@/v2/composables/useV2Feedback'
 import { useKaraokeStore } from '@/store/karaoke'
@@ -8,20 +8,22 @@ import { useUserStore } from '@/store/user'
 import { useChatStore } from '@/store/chat'
 import { sendTextMessage } from '@/apis/message'
 import KaraokeLyrics from './KaraokeLyrics.vue'
-import SongUpload from './SongUpload.vue'
-import OnlineSongImport from './OnlineSongImport.vue'
 import type { ReverbPreset } from '@/audio/reverbIR'
+import { useV2Accent } from '@/v2/composables/useV2Accent'
 
 interface Props {
   roomName?: string
+  showBack?: boolean
 }
 
-defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), { showBack: false })
 const emit = defineEmits<{
-  close: []
+  back: []
 }>()
 
 const karaoke = useKaraokeStore()
+const { accent } = useV2Accent()
+const mixerOpen = ref(false)
 const wsStore = useWebSocketStore()
 const userStore = useUserStore()
 const chatStore = useChatStore()
@@ -34,6 +36,8 @@ const {
   peerUserId,
   peerNickname,
   peerState,
+  linkReady,
+  backingOffsetMs,
   muted,
   isOnSeat,
   song,
@@ -48,10 +52,13 @@ const {
   accompVolume,
   monitorVolume,
   monitorOn,
+  directMonitor,
+  invitation,
+  audienceStatus,
   remoteVolume,
   syncQuality,
   audioBlocked,
-  vocalLevel,
+  remoteLevel,
   scoreTotal,
   scores,
   queue,
@@ -59,10 +66,11 @@ const {
   errorMessage,
   songList,
   songLoading,
+  songLoadingMore,
+  songHasMore,
+  songManageUrl,
 } = storeToRefs(karaoke)
 
-const showUpload = ref(false)
-const showOnline = ref(false)
 const songKeyword = ref('')
 const songMenuRef = ref<HTMLElement | null>(null)
 const barrageText = ref('')
@@ -82,13 +90,17 @@ watch(
   }
 )
 
-watch(roomOpen, (open) => {
-  if (open) void karaoke.loadSongs(songKeyword.value)
+watch(isOnSeat, seated => { if (!seated) mixerOpen.value = false })
+
+onUnmounted(() => {
+  if (songSearchTimer) clearTimeout(songSearchTimer)
 })
 
-onMounted(() => {
-  if (roomOpen.value) void karaoke.loadSongs(songKeyword.value)
-})
+watch(() => karaoke.roomId, (roomId) => {
+  if (!roomId) return
+  songKeyword.value = ''
+  void karaoke.loadSongs('')
+}, { immediate: true })
 
 const myId = computed(() => Number(userStore.userId))
 const onlineUsers = computed(() => wsStore.onlineUsers || [])
@@ -102,11 +114,14 @@ const reverbOptions: Array<{ value: ReverbPreset; label: string }> = [
   { value: 'hall', label: '大包厢' },
 ]
 
+const invitees = computed(() => onlineUsers.value.filter(u => Number(u.user_id) !== myId.value && !isSeated(u.user_id)))
+const invited = computed(() => invitation.value?.to === myId.value)
+const performanceMode = computed(() => seats.value.filter(s => s.user_id).length === 2 ? '合唱' : '独唱')
 const canTakeSeat = computed(
-  () => !isOnSeat.value && !takeSeatLoading.value
+  () => linkReady.value && !isOnSeat.value && !takeSeatLoading.value && !isSeated(myId.value) && ((!song.value && !invitation.value) || invited.value)
 )
 const canPickSong = computed(
-  () => isOnSeat.value && phase.value !== 'singing' && phase.value !== 'paused' && !loadingSong.value
+  () => isOnSeat.value && phase.value === 'idle' && !loadingSong.value
 )
 
 const durationMs = computed(() => song.value?.duration_ms || 0)
@@ -134,7 +149,7 @@ const syncLabel = computed(() => {
     case 'good': return '同步良好'
     case 'fair': return '同步一般'
     case 'poor': return '网络较差'
-    default: return '同步中'
+    default: return linkReady.value ? '已连接' : '连接中'
   }
 })
 
@@ -153,14 +168,17 @@ const peerStatus = computed(() => {
 })
 
 const stageStateText = computed(() => {
-  if (phase.value === 'loading') return '伴奏准备中'
+  if (phase.value === 'loading') return loadingSong.value ? '伴奏准备中' : '等待就绪'
   if (phase.value === 'countdown') return '准备开始'
-  if (phase.value === 'singing') return '演唱中'
+  if (phase.value === 'singing') return performanceMode.value + '中'
   if (phase.value === 'paused') return '已暂停'
   return '待点歌'
 })
 
-const levelPercent = computed(() => Math.min(100, Math.round(vocalLevel.value * 600)))
+function levelPercent(id: number) {
+  const level = isOnSeat.value ? remoteLevel.value : karaoke.singerLevels[id] || 0
+  return Math.min(100, Math.round(level * 600))
+}
 
 function formatMs(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000))
@@ -192,6 +210,7 @@ function seatStateText(seat: { user_id: number | null; muted: boolean }): string
     return phase.value === 'singing' ? '演唱中' : '麦开'
   }
   if (seat.muted) return '对方闭麦'
+  if (!isOnSeat.value) return phase.value === 'singing' ? '演唱中' : '麦上'
   if (peerState.value === 'connecting') return '连麦中…'
   if (peerState.value === 'connected') return '已连麦'
   return '等待连麦'
@@ -264,17 +283,6 @@ function handlePickSong(id: number) {
   }
 }
 
-function handleUploadCreated() {
-  void karaoke.loadSongs(songKeyword.value)
-}
-
-function handleOnlineImported(id: number) {
-  void karaoke.loadSongs(songKeyword.value)
-  if (id && isOnSeat.value) {
-    handlePickSong(id)
-  }
-}
-
 async function sendBarrage() {
   const text = barrageText.value.trim()
   const room = Number(karaoke.roomId || 0)
@@ -326,21 +334,20 @@ async function sendBarrage() {
 </script>
 
 <template>
-  <Teleport to="body">
-    <Transition name="k-room-fade">
-      <div v-if="roomOpen" class="k-room v2-root">
+      <div v-if="roomOpen" class="k-room v2-root" :data-v2-accent="accent">
         <div class="k-room__panel">
           <header class="k-top">
-            <button class="k-back" @click="emit('close')">
+            <button v-if="props.showBack" class="k-back" aria-label="返回房间列表" @click="emit('back')">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M15 18l-6-6 6-6" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
-              <span>返回</span>
+                <span>房间列表</span>
             </button>
 
             <div class="k-title">
-              <span class="k-badge">K歌房</span>
+              <span class="k-badge">K 歌房</span>
               <strong>{{ roomName || 'K歌房' }}</strong>
+              <span class="k-room-id">#{{ karaoke.roomId }}</span>
             </div>
 
             <div class="k-online">
@@ -350,11 +357,6 @@ async function sendBarrage() {
 
             <div class="k-sync" :class="syncClass">{{ syncLabel }}</div>
 
-            <button class="k-icon" aria-label="关闭" @click="emit('close')">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" />
-              </svg>
-            </button>
           </header>
 
           <div v-if="karaoke.inIframe" class="k-iframe-tip">
@@ -378,9 +380,26 @@ async function sendBarrage() {
                   <div class="k-song__artist">{{ song?.artist || '上麦后点一首歌' }}</div>
                 </div>
                 <div class="k-state-chip">{{ stageStateText }}</div>
-                <div v-if="peerSeat?.user_id" class="k-peer-chip">{{ peerStatus }}</div>
+                <button v-if="audienceStatus === 'failed'" class="k-small" @click="karaoke.retryPeer()">重连人声</button>
+                <button v-else-if="peerState === 'failed'" class="k-small" @click="karaoke.retryPeer()">重新连麦</button>
+                <div v-else-if="peerSeat?.user_id && isOnSeat" class="k-peer-chip">{{ peerStatus }}</div>
               </div>
 
+              <div v-if="invited && invitation" class="k-invite">
+                <span>{{ peerNickname }} 邀请你合唱</span>
+                <button class="k-small" :disabled="!canTakeSeat" @click="handleTakeSeat(invitation.seat)">接受并上麦</button>
+                <button class="k-link" @click="karaoke.declineInvitation()">婉拒</button>
+              </div>
+              <div v-else-if="isOnSeat && !peerSeat && (invitation || invitees.length)" class="k-invite">
+                <template v-if="invitation">
+                  <span>等待对方接受合唱邀请</span>
+                  <button class="k-link" @click="karaoke.declineInvitation()">取消邀请</button>
+                </template>
+                <template v-else>
+                  <span>邀请合唱</span>
+                  <button v-for="u in invitees" :key="u.user_id" class="k-chip" @click="karaoke.inviteSinger(Number(u.user_id))">{{ u.nick_name }}</button>
+                </template>
+              </div>
               <div class="k-seats">
                 <div
                   v-for="seat in seats"
@@ -402,22 +421,22 @@ async function sendBarrage() {
                     </div>
                     <div class="k-seat__name">
                       {{ seat.nickname }}
-                      <em v-if="Number(seat.user_id) === myId">我</em>
+                      <em>{{ seat.seat === 1 ? '一麦' : '二麦' }}{{ Number(seat.user_id) === myId ? ' · 我' : '' }}</em>
                     </div>
                     <div class="k-seat__state">{{ seatStateText(seat) }}</div>
-                    <div v-if="Number(seat.user_id) === myId" class="k-seat__actions">
+                    <div v-if="Number(seat.user_id) === myId && isOnSeat" class="k-seat__actions">
                       <button class="k-small" @click="handleMic">{{ seat.muted ? '开麦' : '闭麦' }}</button>
                       <button class="k-small is-danger" @click="handleLeaveSeat">下麦</button>
                     </div>
-                    <div v-else class="k-level" :title="`对方音量 ${levelPercent}%`">
-                      <span :style="{ width: peerState === 'connected' ? '100%' : '0%' }" />
+                    <div v-else class="k-level" :title="`对方音量 ${levelPercent(Number(seat.user_id))}%`">
+                      <span :style="{ width: `${seat.muted ? 0 : levelPercent(Number(seat.user_id))}%` }" />
                     </div>
                   </template>
                   <template v-else>
                     <div class="k-avatar is-empty">+</div>
                     <div class="k-seat__name">空麦位</div>
-                    <div class="k-seat__state">上麦后自动连麦</div>
-                    <button class="k-take" :disabled="!canTakeSeat" @click="handleTakeSeat(seat.seat)">
+                    <div class="k-seat__state">{{ song || invitation ? '受邀后可加入合唱' : '上麦即可独唱或合唱' }}</div>
+                    <button v-if="!song && !invitation" class="k-take" :disabled="!canTakeSeat" @click="handleTakeSeat(seat.seat)">
                       {{ takeSeatLoading ? '上麦中…' : '上麦' }}
                     </button>
                   </template>
@@ -425,15 +444,16 @@ async function sendBarrage() {
               </div>
 
               <div class="k-stage__body">
-                <div v-if="loadingSong" class="k-hint">正在准备伴奏…</div>
+                <div v-if="!linkReady" class="k-hint">正在连接歌房…</div>
+                <div v-else-if="loadingSong" class="k-hint">正在准备伴奏…</div>
                 <div v-else-if="!song" class="k-empty">
-                  <div class="k-empty__title">还没有点歌</div>
-                  <div class="k-empty__desc">上麦后点一首歌，另一个人上麦会自动连麦</div>
-                  <button class="k-primary" :disabled="!canPickSong" @click="focusSongMenu">点歌开始</button>
+                  <div class="k-empty__title">{{ isOnSeat ? '唱一首吧' : '独唱或合唱' }}</div>
+                  <div class="k-empty__desc">{{ isOnSeat ? '直接点歌独唱，也可以邀请好友合唱' : '留在房间即可听歌，戴上耳机后可上麦演唱。' }}</div>
+                  <button v-if="isOnSeat" class="k-primary" :disabled="!canPickSong" @click="focusSongMenu">点歌开始</button>
                 </div>
                 <template v-else>
                   <div class="k-lyrics">
-                    <KaraokeLyrics
+                    <KaraokeLyrics v-if="lines.length"
                       :lines="lines"
                       :current-index="currentLineIndex"
                       :progress="currentProgress"
@@ -487,6 +507,7 @@ async function sendBarrage() {
 
               <div v-if="errorMessage" class="k-error" role="alert">
                 <span>{{ errorMessage }}</span>
+                <button v-if="isOnSeat && song && !loadingSong" class="k-small" @click="karaoke.clearError(); karaoke.handleResync()">重新同步</button>
                 <button type="button" class="k-error__close" aria-label="关闭提示" @click="karaoke.clearError()">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
                     <path d="M18 6 6 18M6 6l12 12" />
@@ -500,8 +521,7 @@ async function sendBarrage() {
                 <div class="k-panel__head">
                   点歌菜单
                   <span v-if="userStore.isAdmin" class="k-head-actions">
-                    <button class="k-link" @click="showOnline = true">在线曲库</button>
-                    <button class="k-link" @click="showUpload = true">上传歌曲</button>
+                    <a class="k-link" :href="songManageUrl" target="_blank" rel="noopener noreferrer">曲库管理</a>
                   </span>
                 </div>
                 <input
@@ -513,16 +533,19 @@ async function sendBarrage() {
                 />
                 <div class="k-song-list">
                   <div v-if="songLoading" class="k-hint">加载中…</div>
-                  <div v-else-if="!songList.length" class="k-hint">曲库为空，管理员可点右上角上传</div>
+                  <div v-else-if="!songList.length" class="k-hint">暂无可唱歌曲</div>
                   <div v-for="item in songList" :key="item.id" class="k-song-item">
                     <div class="k-song-item__main">
                       <div class="k-song-item__title">{{ item.title }}</div>
                       <div class="k-song-item__artist">{{ item.artist || '未知歌手' }}</div>
                     </div>
-                    <button class="k-small" :disabled="!isOnSeat" @click="handlePickSong(item.id)">
-                      {{ phase === 'idle' && !song ? '点歌' : '排队' }}
+                    <button class="k-small" :disabled="!isOnSeat || !item.accompaniment_url" @click="handlePickSong(item.id)">
+                      {{ !item.accompaniment_url ? '无伴奏' : (phase === 'idle' && !song ? '点歌' : '排队') }}
                     </button>
                   </div>
+                  <button v-if="songHasMore" class="k-small k-small--block" :disabled="songLoadingMore" @click="karaoke.loadMoreSongs()">
+                    {{ songLoadingMore ? '加载中…' : '加载更多' }}
+                  </button>
                 </div>
               </div>
 
@@ -555,7 +578,7 @@ async function sendBarrage() {
                   <span>{{ peerNickname || '对方' }}</span>
                   <b>{{ peerScore ?? '—' }}</b>
                 </div>
-                <div class="k-hint">按歌词时间轴统计人声参与度，不伪造音准分</div>
+                <div class="k-hint">根据演唱时长统计参与度</div>
               </div>
 
               <div class="k-panel">
@@ -581,8 +604,6 @@ async function sendBarrage() {
           </main>
 
           <footer class="k-controls">
-            <button class="k-pill k-pill--back" @click="emit('close')">返回聊天</button>
-            <button class="k-pill" @click="karaoke.showMicDiagnostic()">诊断</button>
             <div class="k-mic-control">
               <button
                 class="k-round"
@@ -604,71 +625,74 @@ async function sendBarrage() {
               <span class="k-mic-control__label">{{ isOnSeat ? (muted ? '闭麦' : '麦开') : '未上麦' }}</span>
             </div>
 
-            <div class="k-control">
-              <span>伴奏</span>
-              <input
-                class="k-range k-range--short"
-                type="range"
-                min="0"
-                max="1.5"
-                step="0.05"
-                :value="accompVolume"
-                @input="setAccompVolume"
-              />
-            </div>
-
-            <div class="k-control">
-              <button class="k-chip" :class="{ 'is-on': monitorOn }" @click="karaoke.toggleMonitor()">
-                耳返{{ monitorOn ? '开' : '关' }}
-              </button>
-              <input
-                class="k-range k-range--short"
-                type="range"
-                min="0"
-                max="1.5"
-                step="0.05"
-                :value="monitorVolume"
-                :disabled="!monitorOn"
-                @input="setMonitorVolume"
-              />
-            </div>
-
-            <div class="k-reverb">
-              <button
-                v-for="opt in reverbOptions"
-                :key="opt.value"
-                class="k-chip"
-                :class="{ 'is-on': reverb === opt.value }"
-                @click="karaoke.setReverb(opt.value)"
-              >
-                {{ opt.label }}
-              </button>
-            </div>
-
-            <div v-if="peerUserId" class="k-control">
-              <span>对方</span>
-              <input
-                class="k-range k-range--short"
-                type="range"
-                min="0"
-                max="2"
-                step="0.05"
-                :value="remoteVolume"
-                @input="setRemoteVolume"
-              />
+            <button class="k-pill" :disabled="!isOnSeat && !song" :aria-expanded="mixerOpen" @click="mixerOpen = !mixerOpen">
+              <svg width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none" aria-hidden="true">
+                <path d="M4 4v5m0 6v5M12 4v10m0 5v1M20 4v1m0 6v9"/><circle cx="4" cy="12" r="2.5"/><circle cx="12" cy="16.5" r="2.5"/><circle cx="20" cy="8" r="2.5"/>
+              </svg>
+              调音
+            </button>
+            <div v-if="mixerOpen && (isOnSeat || song)" class="k-mixer-mask" @click.self="mixerOpen = false" @keydown.esc="mixerOpen = false">
+              <section class="k-mixer" role="dialog" aria-modal="true" aria-label="合唱调音">
+                <header><strong>合唱调音</strong><button class="k-link" @click="mixerOpen = false">完成</button></header>
+                <div class="k-mixer__line">
+                  <span>伴奏</span>
+                  <input aria-label="伴奏音量" class="k-range" type="range" min="0" max="1.5" step="0.05" :value="accompVolume" @input="setAccompVolume" />
+                  <output>{{ Math.round(accompVolume * 100) }}%</output>
+                </div>
+                <div class="k-mixer__line">
+                  <span>{{ isOnSeat ? '对方人声' : '歌手人声' }}</span>
+                  <input aria-label="对方人声音量" class="k-range" type="range" min="0" max="3" step="0.05" :value="remoteVolume" @input="setRemoteVolume" />
+                  <output>{{ Math.round(remoteVolume * 100) }}%</output>
+                </div>
+                <div v-if="isOnSeat" class="k-mixer__line">
+                  <button class="k-chip" role="switch" :aria-checked="monitorOn" :class="{ 'is-on': monitorOn }" @click="karaoke.toggleMonitor()">
+                    耳返{{ monitorOn ? '开' : '关' }}
+                  </button>
+                  <input aria-label="耳返音量" class="k-range" type="range" min="0" max="1.5" step="0.05" :value="monitorVolume" :disabled="!monitorOn" @input="setMonitorVolume" />
+                  <output>{{ Math.round(monitorVolume * 100) }}%</output>
+                </div>
+                <div v-if="isOnSeat" class="k-reverb">
+                  <button class="k-chip" :class="{ 'is-on': directMonitor }" @click="karaoke.setDirectMonitor(true)">直通耳返</button>
+                  <button class="k-chip" :class="{ 'is-on': !directMonitor }" @click="karaoke.setDirectMonitor(false)">录音棚耳返</button>
+                </div>
+                <small v-if="isOnSeat">跟唱建议使用有线耳机，耳返只给自己听</small>
+                <small v-else>{{ audienceStatus === 'connected' ? '正在旁听 · 人声自动对齐' : '正在连接歌手' }}</small>
+                <div v-if="isOnSeat" class="k-mixer__section">
+                  <span>人声混响</span>
+                  <div class="k-reverb">
+                    <button v-for="opt in reverbOptions" :key="opt.value" class="k-chip" :class="{ 'is-on': reverb === opt.value }" @click="karaoke.setReverb(opt.value)">{{ opt.label }}</button>
+                  </div>
+                </div>
+                <div class="k-mixer__section">
+                  <header>
+                    <span>本机伴奏微调</span>
+                    <button class="k-link" @click="karaoke.setBackingOffset(0)">恢复自动</button>
+                  </header>
+                  <div class="k-mixer__line">
+                    <span>延后</span>
+                    <input aria-label="伴奏偏移" class="k-range" type="range" min="-250" max="250" step="5" :value="backingOffsetMs"
+                      @change="karaoke.setBackingOffset(Number(($event.target as HTMLInputElement).value))" />
+                    <span>提前</span>
+                  </div>
+                  <small>{{ backingOffsetMs ? `已${backingOffsetMs > 0 ? '提前' : '延后'} ${Math.abs(backingOffsetMs)} ms` : '自动补偿设备输出延迟' }} · 仅调整这台设备</small>
+                  <button v-if="karaoke.mySeat?.seat === 2 && peerState === 'connected'" class="k-chip" @click="karaoke.followFirstSeat()">
+                    跟唱 · 按一麦人声估算延迟
+                  </button>
+                </div>
+                <button v-if="isOnSeat" class="k-link" @click="mixerOpen = false; karaoke.showMicDiagnostic()">麦克风诊断</button>
+              </section>
             </div>
 
             <div class="k-flex" />
 
-            <button v-if="isOnSeat" class="k-pill is-danger" @click="handleLeaveSeat">下麦</button>
             <button
-              v-if="phase === 'singing' || phase === 'paused'"
+              v-if="isOnSeat && (phase === 'singing' || phase === 'paused')"
               class="k-pill"
               @click="handlePause"
             >
               {{ phase === 'singing' ? '暂停' : '继续' }}
             </button>
-            <button class="k-pill" :disabled="!canPickSong" @click="focusSongMenu">点歌</button>
+            <button class="k-pill k-pill--back" @click="focusSongMenu">点歌</button>
             <button class="k-round is-danger" :disabled="!isOnSeat || phase === 'idle'" title="结束本曲" @click="handleEndSong">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9" stroke-linecap="round" stroke-linejoin="round" />
@@ -681,9 +705,6 @@ async function sendBarrage() {
             <button class="k-small" @click="karaoke.resumeAudio()">点击继续</button>
           </div>
         </div>
-
-        <SongUpload v-model:visible="showUpload" @created="handleUploadCreated" />
-        <OnlineSongImport v-model:visible="showOnline" @imported="handleOnlineImported" />
 
         <div v-if="karaoke.micLogVisible" class="k-diag">
           <div class="k-diag__mask" @click="karaoke.hideMicDiagnostic()" />
@@ -704,8 +725,6 @@ async function sendBarrage() {
           </div>
         </div>
       </div>
-    </Transition>
-  </Teleport>
 </template>
 
 <style scoped lang="scss">
@@ -721,14 +740,13 @@ async function sendBarrage() {
   --k-text-3: #{$text-tertiary};
   --k-shadow: #{$box-shadow-xl};
 
-  position: fixed;
-  inset: 0;
-  z-index: $z-index-modal;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(15, 23, 42, 0.55);
-  backdrop-filter: blur(6px);
+  overflow: hidden;
   color: var(--k-text);
 }
 
@@ -745,27 +763,24 @@ async function sendBarrage() {
 
 .k-room.v2-root {
   --k-page: var(--v2-bg-canvas);
-  --k-card: var(--v2-bg-elevated);
+  --k-card: var(--v2-bg-surface);
   --k-border: var(--v2-line-strong);
   --k-border-light: var(--v2-line);
   --k-text: var(--v2-ink-1);
   --k-text-2: var(--v2-ink-2);
   --k-text-3: var(--v2-ink-3);
   --k-shadow: var(--v2-shadow-popover);
-  background: rgba(28, 24, 20, 0.46);
-  backdrop-filter: blur(12px);
+  background: transparent;
+  &, * { box-sizing: border-box; }
 }
 
 .k-room__panel {
   position: relative;
-  width: min(1120px, calc(100vw - 48px));
-  height: min(760px, calc(100vh - 48px));
+  width: 100%;
+  height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--k-card);
-  border: 1px solid var(--k-border);
-  border-radius: $border-radius-xl;
-  box-shadow: var(--k-shadow);
   overflow: hidden;
 }
 
@@ -861,11 +876,18 @@ async function sendBarrage() {
 .k-badge {
   padding: 2px 7px;
   border-radius: $border-radius-sm;
-  background: rgba($primary-color, 0.1);
-  color: $primary-color;
+  background: var(--v2-accent-soft);
+  color: var(--v2-accent-ink);
   font-size: $font-size-xs;
   font-weight: $font-weight-semibold;
   flex-shrink: 0;
+}
+
+.k-room-id {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--k-text-3);
 }
 
 .k-online {
@@ -925,8 +947,8 @@ async function sendBarrage() {
   width: 48px;
   height: 48px;
   border-radius: $border-radius-base;
-  background: rgba($primary-color, 0.1);
-  color: $primary-color;
+  background: var(--v2-accent-soft);
+  color: var(--v2-accent-ink);
   display: grid;
   place-items: center;
   overflow: hidden;
@@ -967,8 +989,8 @@ async function sendBarrage() {
   flex-shrink: 0;
   padding: 3px 9px;
   border-radius: $border-radius-round;
-  background: rgba($primary-color, 0.1);
-  color: $primary-color;
+  background: var(--v2-accent-soft);
+  color: var(--v2-accent-ink);
   font-size: $font-size-xs;
   font-weight: $font-weight-medium;
 }
@@ -980,6 +1002,20 @@ async function sendBarrage() {
   background: var(--k-page);
   color: var(--k-text-3);
   font-size: $font-size-xs;
+}
+
+.k-invite {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  color: var(--v2-accent-ink);
+  background: var(--v2-accent-soft);
+  font-size: 13px;
+  > span { margin-right: auto; overflow-wrap: anywhere; }
+  button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 }
 
 .k-seats {
@@ -1001,7 +1037,7 @@ async function sendBarrage() {
   text-align: center;
 
   &.is-mine .k-avatar {
-    box-shadow: 0 0 0 3px var(--k-card), 0 0 0 4px $primary-color;
+    box-shadow: 0 0 0 3px var(--k-card), 0 0 0 4px var(--v2-accent);
   }
 }
 
@@ -1024,7 +1060,7 @@ async function sendBarrage() {
   width: 84px;
   height: 84px;
   border-radius: $border-radius-round;
-  background: $primary-color;
+  background: var(--v2-accent);
   color: #fff;
   display: grid;
   place-items: center;
@@ -1085,8 +1121,8 @@ async function sendBarrage() {
     margin-left: 4px;
     padding: 1px 5px;
     border-radius: $border-radius-sm;
-    background: rgba($primary-color, 0.1);
-    color: $primary-color;
+    background: var(--v2-accent-soft);
+    color: var(--v2-accent-ink);
     font-size: 10px;
     font-style: normal;
   }
@@ -1157,7 +1193,7 @@ async function sendBarrage() {
   padding: 0 $spacing-md;
   border: none;
   border-radius: $border-radius-sm;
-  background: $primary-color;
+  background: var(--v2-accent);
   color: #fff;
   font-size: $font-size-xs;
   font-weight: $font-weight-medium;
@@ -1214,7 +1250,7 @@ async function sendBarrage() {
 
 .k-barrage__who {
   margin-right: 6px;
-  color: $primary-color;
+  color: var(--v2-accent-ink);
   font-weight: $font-weight-medium;
 }
 
@@ -1241,7 +1277,7 @@ async function sendBarrage() {
   outline: none;
 
   &:focus {
-    border-color: $primary-color;
+    border-color: var(--v2-accent);
   }
 }
 
@@ -1278,14 +1314,14 @@ async function sendBarrage() {
   padding: 0 $spacing-lg;
   border: none;
   border-radius: $border-radius-base;
-  background: $primary-color;
+  background: var(--v2-accent);
   color: #fff;
   font-size: $font-size-sm;
   font-weight: $font-weight-medium;
   cursor: pointer;
 
   &:hover:not(:disabled) {
-    background: $primary-hover;
+    background: var(--v2-accent-hover);
   }
 
   &:disabled {
@@ -1302,7 +1338,7 @@ async function sendBarrage() {
   font-family: $font-family-heading;
   font-size: 64px;
   font-weight: $font-weight-bold;
-  color: $primary-color;
+  color: var(--v2-accent-ink);
   background: var(--k-card);
   opacity: 0.92;
   font-variant-numeric: tabular-nums;
@@ -1326,14 +1362,9 @@ async function sendBarrage() {
 
 .k-range {
   flex: 1;
-  accent-color: $primary-color;
+  accent-color: var(--v2-accent);
   height: 4px;
   cursor: pointer;
-
-  &--short {
-    width: 64px;
-    flex: none;
-  }
 
   &:disabled {
     cursor: not-allowed;
@@ -1430,10 +1461,11 @@ async function sendBarrage() {
 .k-link {
   border: none;
   background: transparent;
-  color: $primary-color;
+  color: var(--v2-accent-ink);
   font-size: $font-size-xs;
   cursor: pointer;
   padding: 0;
+  text-decoration: none;
 
   &:disabled {
     color: var(--k-text-3);
@@ -1465,7 +1497,7 @@ async function sendBarrage() {
   outline: none;
 
   &:focus {
-    border-color: $primary-color;
+    border-color: var(--v2-accent);
   }
 }
 
@@ -1559,7 +1591,7 @@ async function sendBarrage() {
   color: var(--k-text-3);
 
   &.is-mic {
-    color: $primary-color;
+    color: var(--v2-accent-ink);
   }
 }
 
@@ -1615,7 +1647,7 @@ async function sendBarrage() {
 
   b {
     font-size: $font-size-lg;
-    color: $primary-color;
+    color: var(--v2-accent-ink);
     font-variant-numeric: tabular-nums;
   }
 }
@@ -1664,8 +1696,8 @@ async function sendBarrage() {
   }
 
   &.is-on {
-    background: $primary-color;
-    border-color: $primary-color;
+    background: var(--v2-accent);
+    border-color: var(--v2-accent);
     color: #fff;
   }
 
@@ -1686,17 +1718,42 @@ async function sendBarrage() {
   }
 }
 
-.k-control {
+.k-mixer-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  background: rgba(24, 22, 20, 0.32);
+  display: grid;
+  align-items: end;
+  justify-items: center;
+}
+
+.k-mixer {
+  box-sizing: border-box;
+  width: min(100%, 440px);
+  max-height: 94%;
+  overflow: auto;
+  background: var(--v2-bg-surface);
+  border-radius: 20px 20px 0 0;
+  padding: 20px 20px calc(20px + env(safe-area-inset-bottom, 0px));
   display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: $font-size-xs;
-  color: var(--k-text-3);
-  flex-shrink: 0;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 13px;
+  header { display: flex; align-items: center; justify-content: space-between; }
+  strong { font-size: 16px; }
+  small { color: var(--k-text-3); line-height: 1.6; }
+  &__section { border-top: 1px solid var(--v2-line); padding-top: 14px; display: grid; gap: 10px; }
+  &__line { display: grid; grid-template-columns: 60px 1fr 44px; align-items: center; gap: 12px; }
+  &__line > :last-child { text-align: right; color: var(--k-text-2); font-variant-numeric: tabular-nums; }
+  .k-range { width: 100%; min-width: 0; height: 26px; margin: 0; }
+  .k-chip { height: 30px; padding: 0 7px; }
+  .k-chip.is-on { color: var(--v2-accent-ink); background: var(--v2-accent-soft); }
 }
 
 .k-reverb {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   flex-shrink: 0;
 }
@@ -1713,9 +1770,9 @@ async function sendBarrage() {
   white-space: nowrap;
 
   &.is-on {
-    background: rgba($primary-color, 0.1);
+    background: var(--v2-accent-soft);
     border-color: transparent;
-    color: $primary-color;
+    color: var(--v2-accent-ink);
     font-weight: $font-weight-medium;
   }
 }
@@ -1725,6 +1782,9 @@ async function sendBarrage() {
 }
 
 .k-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   height: 32px;
   padding: 0 $spacing-md;
   border-radius: $border-radius-sm;
@@ -1742,9 +1802,9 @@ async function sendBarrage() {
   }
 
   &.k-pill--back {
-    color: $primary-color;
+    color: var(--v2-accent-ink);
     border-color: transparent;
-    background: rgba($primary-color, 0.08);
+    background: var(--v2-accent-soft);
   }
 
   &:disabled {
@@ -1769,11 +1829,6 @@ async function sendBarrage() {
   box-shadow: $box-shadow-base;
   color: var(--k-text-2);
   font-size: $font-size-xs;
-}
-
-.k-room-fade-enter-active,
-.k-room-fade-leave-active {
-  transition: opacity $transition-base;
 }
 
 .k-diag {
@@ -1835,18 +1890,7 @@ async function sendBarrage() {
   border-top: 1px solid var(--k-border-light);
 }
 
-.k-room-fade-enter-from,
-.k-room-fade-leave-to {
-  opacity: 0;
-}
-
 @media (max-width: 860px) {
-  .k-room__panel {
-    width: calc(100vw - 24px);
-    height: calc(100vh - 24px);
-    height: calc(100dvh - 24px);
-  }
-
   .k-main {
     flex-direction: column;
     overflow-y: auto;
@@ -1854,9 +1898,12 @@ async function sendBarrage() {
 
   .k-stage {
     overflow: visible;
+    flex: none;
   }
 
   .k-side {
+    flex: none;
+    overflow: visible;
     width: 100%;
     border-left: none;
     border-top: 1px solid var(--k-border-light);
@@ -1868,27 +1915,9 @@ async function sendBarrage() {
     }
   }
 
-  .k-reverb {
-    display: none;
-  }
 }
 
 @media (max-width: 480px) {
-  .k-room {
-    align-items: stretch;
-    justify-content: flex-start;
-    height: 100dvh;
-  }
-
-  .k-room__panel {
-    width: 100vw;
-    height: 100vh;
-    height: 100dvh;
-    max-height: 100dvh;
-    border-radius: 0;
-    box-sizing: border-box;
-  }
-
   .k-top {
     padding: $spacing-sm $spacing-md;
     padding-top: calc(#{$spacing-sm} + env(safe-area-inset-top, 0px));
@@ -1903,11 +1932,12 @@ async function sendBarrage() {
   }
 
   .k-seats {
-    gap: 24px;
+    gap: 12px;
   }
 
   .k-seat {
     width: 132px;
+    max-width: calc(50% - 6px);
   }
 
   .k-avatar {
@@ -1931,8 +1961,10 @@ async function sendBarrage() {
     height: 42px;
   }
 
-  .k-control span {
-    display: none;
-  }
+  .k-top { gap: 8px; }
+  .k-badge, .k-back span { display: none; }
+  .k-back { width: 32px; }
+  .k-title strong { font-size: 15px; }
+  .k-pill { padding: 0 9px; }
 }
 </style>

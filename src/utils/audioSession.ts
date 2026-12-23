@@ -23,6 +23,15 @@ let pendingCaptures = 0
 let captureSessionForced = false
 const contextResumes = new WeakMap<AudioContext, Promise<void>>()
 
+export const MONITOR_BUFFER_SECONDS = 128 / 48000
+
+export function lowLatencyInput(): MediaTrackConstraints & { latency?: ConstrainDouble } {
+  const supported = navigator.mediaDevices?.getSupportedConstraints?.()
+  return supported && 'latency' in supported && supported.latency
+    ? { latency: { ideal: MONITOR_BUFFER_SECONDS } }
+    : {}
+}
+
 function getAudioSession(): BrowserAudioSession | undefined {
   return (navigator as Navigator & { audioSession?: BrowserAudioSession }).audioSession
 }
@@ -46,6 +55,23 @@ export function beginAudioPlayback(el: HTMLMediaElement) {
     const session = getAudioSession()
     if (session && session.type !== 'playback') session.type = 'playback'
   } catch {}
+}
+
+/**
+ * K 歌需要在采集人声的同时稳定播放伴奏和耳返。
+ * iOS 长时间停留在 play-and-record 会被 Safari 路由到听筒并压低媒体音量，
+ * 因此只在 K 歌拿到麦克风后切回媒体播放会话；普通语音通话仍保留原来的通话会话。
+ */
+export function preferPlaybackDuringCapture(): boolean {
+  if (!isIOSDevice()) return false
+  try {
+    const session = getAudioSession()
+    if (!session) return false
+    if (session.type !== 'playback') session.type = 'playback'
+    return session.type === 'playback'
+  } catch {
+    return false
+  }
 }
 
 export function endAudioPlayback(el: HTMLMediaElement) {

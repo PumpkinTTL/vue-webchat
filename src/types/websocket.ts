@@ -833,6 +833,7 @@ export interface KaraokeRoomSongPayload {
 
 export interface KaraokeRoomSeatState {
   seat: number
+  connection_id?: number
   user_id: number | null
   nickname: string
   avatar: string
@@ -847,6 +848,7 @@ export interface KaraokeRoomQueueItem {
 
 export interface KaraokeRoomOpenMessage {
   type: 'karaoke_room_open'
+  listen?: boolean
 }
 
 export interface KaraokeRoomStateMessage {
@@ -855,7 +857,9 @@ export interface KaraokeRoomStateMessage {
 
 export interface KaraokeRoomSeatMessage {
   type: 'karaoke_room_seat'
-  action: 'take' | 'leave'
+  action: 'take' | 'leave' | 'invite' | 'decline'
+  to_user_id?: number
+  invite_id?: string
   seat?: 1 | 2
 }
 
@@ -866,6 +870,8 @@ export interface KaraokeRoomMicMessage {
 
 export interface KaraokeRoomSignalMessage {
   type: 'karaoke_room_signal'
+  listener_id?: number
+  target_connection_id?: number
   to_user_id: number
   payload: any
 }
@@ -877,6 +883,7 @@ export interface KaraokeRoomSongMessage {
 
 export interface KaraokeRoomReadyMessage {
   type: 'karaoke_room_ready'
+  song_id?: number
   lead_ms?: number
   offset_ms?: number
 }
@@ -918,6 +925,8 @@ export interface KaraokeRoomStateResponse {
   open?: boolean
   host_id?: number
   seats?: KaraokeRoomSeatState[]
+  listeners?: { connection_id: number; user_id: number }[]
+  invitation?: { id: string; from: number; to: number; seat: 1 | 2 } | null
   song?: KaraokeRoomSongPayload | {
     id: number
     title: string
@@ -954,6 +963,8 @@ export interface KaraokeRoomMicResponse {
 
 export interface KaraokeRoomSignalResponse {
   type: 'karaoke_room_signal'
+  listener_id?: number
+  from_connection_id?: number
   from_user_id: number
   payload: any
 }

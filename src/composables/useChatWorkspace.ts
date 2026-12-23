@@ -787,6 +787,7 @@ export function useChatWorkspace() {
     workspaceDisposed = true
     // 仅由仍然存活的最后一个页面实例清理共享回调，避免旧实例卸载时误删新页面的监听。
     if (workspaceInstanceId === workspaceInstanceSequence) {
+      if (karaokeStore.roomOpen) karaokeStore.exitRoom()
       wsStore.clearChatCallbacks()
     }
     messageLoadSeq++
@@ -1038,7 +1039,6 @@ export function useChatWorkspace() {
       if (workspaceDisposed) return
       if (requestSeq === roomListRequestSeq && result.code === 0 && Array.isArray(result.data)) {
         resetRoomListRetry()
-        // K 歌暂停期间：连存量 K 歌房也不在房间列表显示
         applyRoomListSnapshot((result.data || []).filter(
           (r: any) => KARAOKE_ENABLED || r.room_type !== 'karaoke'
         ), startedRevisions)
@@ -1631,7 +1631,7 @@ export function useChatWorkspace() {
         params.password = createRoomForm.password.trim()
       }
 
-      params.private = createRoomForm.private ? 1 : 0
+      params.private = params.room_type === 'chat' && createRoomForm.private ? 1 : 0
   
       const result = await createRoom(params)
       if (result.code === 0) {
@@ -1775,6 +1775,12 @@ export function useChatWorkspace() {
     activeTab.value = options.restoreTab ?? 'messages'
     if (isMobile.value) mobileChatOpen.value = options.openChat ?? true
     persistShellState()
+
+    if (KARAOKE_ENABLED && room.room_type === 'karaoke') {
+      karaokeStore.enterRoom(roomId)
+    } else {
+      karaokeStore.exitRoom()
+    }
   
     // 加载房间消息
     await loadRoomMessages(roomId)
@@ -1845,13 +1851,6 @@ export function useChatWorkspace() {
       totalUsers: currentRoom.value.totalUsers,
       isPrivate: room.private === 1
     })
-  
-    // K 歌房暂时停用：所有 K 歌入口隐藏，存量 K 歌房按普通聊天房处理
-    if (KARAOKE_ENABLED && room.room_type === 'karaoke') {
-      karaokeStore.enterRoom(roomId)
-    } else {
-      karaokeStore.exitRoom()
-    }
   
     // 更新软删除消息数量（仅管理员需要）
     if (userStore.isAdmin) {

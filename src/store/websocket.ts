@@ -418,6 +418,10 @@ export const useWebSocketStore = defineStore('websocket', () => {
    * - 非 OPEN：若是“必须送达”的业务消息则入队（连接恢复后补发），否则丢弃并返回 false
    */
   function send(data: ClientMessage) {
+    if (data.type.startsWith('karaoke_room_')) {
+      if (!joinedThisSession.value || !currentRoomId.value) return false
+      data = { ...data, room_id: currentRoomId.value } as ClientMessage
+    }
     if (ws.value && ws.value.readyState === WebSocket.OPEN) {
       try {
         ws.value.send(JSON.stringify(data))
@@ -785,26 +789,26 @@ export const useWebSocketStore = defineStore('websocket', () => {
 
   // ==================== K 歌房：发送 ====================
 
-  function karaokeRoomOpen() {
-    return send({ type: 'karaoke_room_open' })
+  function karaokeRoomOpen(listen = true) {
+    return send({ type: 'karaoke_room_open', listen })
   }
   function karaokeRoomQuery() {
     return send({ type: 'karaoke_room_state' })
   }
-  function karaokeRoomSeat(action: 'take' | 'leave', seat?: 1 | 2) {
-    return send({ type: 'karaoke_room_seat', action, seat })
+  function karaokeRoomSeat(action: 'take' | 'leave' | 'invite' | 'decline', seat?: 1 | 2, toUserId?: number, inviteId?: string) {
+    return send({ type: 'karaoke_room_seat', action, seat, to_user_id: toUserId, invite_id: inviteId })
   }
   function karaokeRoomMic(muted: boolean) {
     return send({ type: 'karaoke_room_mic', muted })
   }
-  function karaokeRoomSignal(toUserId: number, payload: any) {
-    return send({ type: 'karaoke_room_signal', to_user_id: toUserId, payload })
+  function karaokeRoomSignal(toUserId: number, payload: any, listenerId?: number, targetId?: number) {
+    return send({ type: 'karaoke_room_signal', to_user_id: toUserId, payload, listener_id: listenerId, target_connection_id: targetId })
   }
   function karaokeRoomSong(songId: number) {
     return send({ type: 'karaoke_room_song', song_id: songId })
   }
-  function karaokeRoomReady(leadMs = 3000, offsetMs = 0) {
-    return send({ type: 'karaoke_room_ready', lead_ms: leadMs, offset_ms: offsetMs })
+  function karaokeRoomReady(leadMs = 3000, offsetMs = 0, songId?: number) {
+    return send({ type: 'karaoke_room_ready', lead_ms: leadMs, offset_ms: offsetMs, song_id: songId })
   }
   function karaokeRoomPause(positionMs: number) {
     return send({ type: 'karaoke_room_pause', position_ms: positionMs })
@@ -828,6 +832,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
   // ==================== 消息处理 ====================
 
   function handleMessage(data: ServerMessage) {
+    if (data.type?.startsWith('karaoke_') && 'room_id' in data && data.room_id && Number(data.room_id) !== currentRoomId.value) return
     switch (data.type) {
       case 'connected':
         // 连接成功确认
@@ -1575,6 +1580,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
     joinedThisSession,
     connectionSessionId,
     privateConnectionId,
+    isCurrentConnection: (id: number) => id === privateConnectionId,
     currentUserId,
     currentNickname,
     currentAvatar,

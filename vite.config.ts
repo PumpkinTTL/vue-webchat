@@ -66,6 +66,11 @@ export default defineConfig({
       '/storage': {
         target: 'http://localhost:18710',
         changeOrigin: true
+      },
+      '/karaoke-assets': {
+        target: 'https://sing.bitlesu.com',
+        changeOrigin: true,
+        rewrite: (requestPath) => requestPath.replace(/^\/karaoke-assets/, '/static/accompaniments')
       }
     }
   }

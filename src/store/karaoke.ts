@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed, shallowRef } from 'vue'
+import { ref, computed, shallowRef, watch } from 'vue'
 import { v2Toast as message } from '@/v2/composables/useV2Feedback'
 import { useWebSocketStore } from '@/store/websocket'
 import { useVoiceCallStore } from '@/store/voiceCall'
@@ -9,9 +9,20 @@ import { KaraokePeer } from '@/audio/karaokePeer'
 import { ClockSync } from '@/audio/clockSync'
 import { parseLrc, findLineIndex, lineCharProgress, type LrcLine } from '@/audio/lrc'
 import { collectMicDiagnostic, reportMicDiagnostic } from '@/utils/micDiagnostics'
-import { requestMicStream, restoreAudioSession } from '@/utils/audioSession'
+import {
+  isIOSDevice,
+  lowLatencyInput,
+  MONITOR_BUFFER_SECONDS,
+  preferPlaybackDuringCapture,
+  requestMicStream,
+  restoreAudioSession,
+  resumeAudioContext,
+} from '@/utils/audioSession'
+import { loadCallIceServers } from '@/utils/callIce'
 import type { ReverbPreset } from '@/audio/reverbIR'
 import type {
+  KaraokeRoomStateResponse,
+  KaraokeRoomSignalResponse,
   KaraokeRoomSongPayload,
   KaraokeRoomSeatState,
   KaraokeRoomSongResponse,
@@ -34,7 +45,7 @@ export interface KaraokeRoomSong {
   artist?: string
   duration_ms?: number
   intro_end_ms?: number
-  accompaniment_url: string
+  accompaniment_url?: string
   original_url?: string
   cover_url?: string
   lyrics_url?: string
@@ -43,16 +54,12 @@ export interface KaraokeRoomSong {
   lyrics_offset_ms?: number
 }
 
-interface PreparedSongState {
-  key: string
-  promise: Promise<void>
-}
 
 export const useKaraokeStore = defineStore('karaoke', () => {
   const userStore = useUserStore()
   const inIframe = detectIframe()
   const inAppBrowser = /MicroMessenger|QQ\/|Weibo|AlipayClient|Qoder|Electron/i.test(navigator.userAgent || '')
-  const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || '')
+  const isIOS = isIOSDevice()
   const isSafari =
     isIOS &&
     /Version\//.test(navigator.userAgent || '') &&
@@ -103,7 +110,8 @@ export const useKaraokeStore = defineStore('karaoke', () => {
   }
 
   const myId = computed(() => Number(userStore.userId))
-  const mySeat = computed(() => seats.value.find((s) => Number(s.user_id) === myId.value) || null)
+  const mySeat = computed(() => seats.value.find(seat => Number(seat.user_id) === myId.value
+    && (!seat.connection_id || useWebSocketStore().isCurrentConnection(seat.connection_id))) || null)
   const peerSeat = computed(() => seats.value.find((s) => s.user_id && Number(s.user_id) !== myId.value) || null)
   const peerUserId = computed(() => (peerSeat.value?.user_id ? Number(peerSeat.value.user_id) : null))
   const peerNickname = computed(() => peerSeat.value?.nickname || '')
@@ -124,10 +132,50 @@ export const useKaraokeStore = defineStore('karaoke', () => {
 
   // ==================== 控制 ====================
   const reverb = ref<ReverbPreset>('ktv')
-  const accompVolume = ref(1)
+  const accompVolume = ref(0.7)
   const monitorVolume = ref(0.8)
   const monitorOn = ref(false)
-  const remoteVolume = ref(1)
+  const directMonitor = ref(true)
+  const remoteVolume = ref(1.4)
+  const invitation = ref<KaraokeRoomStateResponse['invitation']>(null)
+  const audienceStatus = ref<KaraokePeerState>('idle')
+  const singerLevels = shallowRef<Record<number, number>>({})
+  let monitorPreferred = true
+  let settingsKey = ''
+  function volume(v: unknown, max: number, fallback: number) {
+    return typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(0, v)) : fallback
+  }
+  function readMix() {
+    settingsKey = myId.value ? 'karaoke:mix:' + myId.value : ''
+    let prefs: Record<string, unknown> = {}
+    try { prefs = JSON.parse(localStorage.getItem(settingsKey) || '{}') || {} } catch {}
+    accompVolume.value = volume(prefs.backing, 1.5, 0.7)
+    remoteVolume.value = volume(prefs.voice, 3, 1.4)
+    monitorVolume.value = volume(prefs.monitor, 1.5, 0.8)
+    monitorPreferred = prefs.enabled !== false
+    directMonitor.value = prefs.direct !== false
+    reverb.value = (['ktv', 'small', 'hall', 'studio', 'off'] as unknown[]).includes(prefs.reverb)
+      ? prefs.reverb as ReverbPreset : 'ktv'
+  }
+  function saveMix() {
+    if (!settingsKey || settingsKey !== 'karaoke:mix:' + myId.value) return
+    try {
+      localStorage.setItem(settingsKey, JSON.stringify({
+        backing: accompVolume.value, voice: remoteVolume.value, monitor: monitorVolume.value,
+        enabled: monitorPreferred, direct: directMonitor.value, reverb: reverb.value,
+      }))
+    } catch { /* 无持久化权限时保留当前会话设置 */ }
+  }
+  function setDirectMonitor(direct: boolean) {
+    directMonitor.value = direct
+    engine?.setDirectMonitor(direct)
+    engine?.setMonitorVolume(monitorOn.value ? monitorVolume.value : 0)
+    saveMix()
+  }
+  const remoteLevel = ref(0)
+  let meterTimer: ReturnType<typeof setInterval> | null = null
+  const backingOffsetMs = ref(0)
+  const linkReady = ref(false)
   const syncQuality = ref<'good' | 'fair' | 'poor' | 'unknown'>('unknown')
   const audioBlocked = ref(false)
   const micLog = ref('')
@@ -141,6 +189,12 @@ export const useKaraokeStore = defineStore('karaoke', () => {
   // ==================== 曲库 ====================
   const songList = ref<KaraokeRoomSong[]>([])
   const songLoading = ref(false)
+  const songLoadingMore = ref(false)
+  const songHasMore = ref(false)
+  const songNextCursor = ref<number | null>(null)
+  const songManageUrl = ref('https://sing.bitlesu.com/admin/songs')
+  let activeSongKeyword = ''
+  let songRequestSeq = 0
 
   // ==================== 内部 ====================
   const clock = new ClockSync()
@@ -149,16 +203,24 @@ export const useKaraokeStore = defineStore('karaoke', () => {
   let micStream: MediaStream | null = null
   let peer: KaraokePeer | null = null
   let peerId: number | null = null
+  let peerGeneration = 0
+  let playGeneration = 0
+  let trackStart = 0
+  let trackOffset = 0
+  let waitingToSing = false
+  let openingRoom = false
+  let seatTimer: ReturnType<typeof setTimeout> | null = null
   let pendingPeerSignals: Array<{ from: number; payload: any }> = []
-  let prepared: PreparedSongState | null = null
+  let prepared: string | null = null
+  let timeline: Pick<KaraokeRoomSongResponse, 'state' | 'start_at' | 'offset_ms' | 'position_ms'> | null = null
+  let loadGeneration = 0
 
   let rafId = 0
   let bound = false
   let countdownTimer: ReturnType<typeof setInterval> | null = null
   let startSwitchTimer: ReturnType<typeof setTimeout> | null = null
-  let startCtxTime = 0
-  let startOffsetSec = 0
   let micRequestPending = false
+  let audioGeneration = 0
   let micSessionBoosted = false
 
   // 评分采样
@@ -205,6 +267,14 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     micLog.value = await collectMicDiagnostic(action, error, {
       inIframe,
       inApp: inAppBrowser,
+      track: micStream?.getAudioTracks()[0]?.label,
+      direct: directMonitor.value,
+      context: audioCtx?.state,
+      sampleRate: audioCtx?.sampleRate,
+      inputLatency: (micStream?.getAudioTracks()[0]?.getSettings() as { latency?: number } | undefined)?.latency,
+      baseLatency: audioCtx?.baseLatency,
+      outputLatency: audioCtx?.outputLatency,
+      listenerDelayMs: audienceDelayMs,
     })
     micLogVisible.value = true
     void reportMicDiagnostic(action, micLog.value, error)
@@ -224,19 +294,46 @@ export const useKaraokeStore = defineStore('karaoke', () => {
   }
 
   // ==================== 音频引擎 ====================
-  async function ensureEngine(): Promise<KaraokeEngine | null> {
+  function ensureEngine(): KaraokeEngine | null {
     if (engine) return engine
-    const voiceCall = useVoiceCallStore()
-    audioCtx = audioCtx || (await voiceCall.ensureAudioContextForKaraoke())
-    if (!audioCtx) {
-      showKaraokeError('音频引擎初始化失败')
+    if (!roomOpen.value || useVoiceCallStore().isBusy) return null
+    const Context = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!Context) return null
+    try {
+      try { audioCtx = new Context({ latencyHint: MONITOR_BUFFER_SECONDS }) }
+      catch { audioCtx = new Context() }
+      engine = new KaraokeEngine(audioCtx)
+    } catch {
+      if (audioCtx) void audioCtx.close().catch(() => {})
+      audioCtx = null
       return null
     }
-    engine = new KaraokeEngine(audioCtx, { preferElement: true })
+    const context = audioCtx
+    context.onstatechange = () => {
+      if (audioCtx !== context) return
+      if (context.state !== 'running') {
+        audioBlocked.value = true
+      } else if (waitingToSing) {
+        audioBlocked.value = false
+        announceReady()
+      }
+    }
+    if (context.state !== 'running') audioBlocked.value = true
+    void resumeAudioContext(context).then(() => {
+      if (audioCtx === context && context.state === 'running' && !trackStart) audioBlocked.value = false
+    }).catch(() => { if (audioCtx === context) audioBlocked.value = true })
+    if (!directMonitor.value) engine.setDirectMonitor(false)
+    engine.setMonitorVolume(monitorOn.value ? monitorVolume.value : 0)
+    engine.setAccompanimentVolume(accompVolume.value)
+    engine.setReverb(reverb.value)
     return engine
   }
 
   async function ensureMic(): Promise<boolean> {
+    if (micRequestPending) {
+      message.warning('正在申请麦克风，请稍候')
+      return false
+    }
     if (micStream && engine && micStream.getAudioTracks().some((t) => t.readyState === 'live')) {
       return true
     }
@@ -244,11 +341,9 @@ export const useKaraokeStore = defineStore('karaoke', () => {
       micStream.getTracks().forEach((t) => t.stop())
       micStream = null
     }
-    if (micRequestPending) {
-      message.warning('正在申请麦克风，请稍候')
-      return false
-    }
     micRequestPending = true
+    const generation = audioGeneration
+    const isCurrent = () => generation === audioGeneration && roomOpen.value
 
     const where = `${location.origin}${inIframe ? ' · iframe' : ''}`
     const fail = (e: any): false => {
@@ -302,52 +397,63 @@ export const useKaraokeStore = defineStore('karaoke', () => {
 
       const fullConstraints: MediaStreamConstraints = {
         audio: {
+          ...lowLatencyInput(),
           echoCancellation: false,
           noiseSuppression: false,
           autoGainControl: false,
           channelCount: 1,
-          sampleRate: 48000,
+          sampleRate: audioCtx?.sampleRate || 48000,
         },
         video: false,
       }
-      // iOS 先用最小约束，成功率最高；拿到轨后再尝试应用 K 歌参数
-      const firstConstraints: MediaStreamConstraints = isIOS
-        ? { audio: true, video: false }
-        : fullConstraints
-
+      // 首次申请即请求原声，避免先启动通话处理再切换采集格式。
+      let capture
       try {
-        const req = await requestMicStream(firstConstraints)
-        micStream = req.stream
-        micSessionBoosted = req.boosted
+        capture = await requestMicStream(fullConstraints)
       } catch (e: any) {
+        if (!isCurrent()) return false
         if (e?.name === 'NotAllowedError' || e?.name === 'SecurityError') {
           return fail(e)
         }
         try {
-          const retry = await requestMicStream(isIOS ? fullConstraints : { audio: true, video: false })
-          micStream = retry.stream
-          micSessionBoosted = retry.boosted
+          capture = await requestMicStream({ audio: true, video: false })
         } catch (e2: any) {
+          if (!isCurrent()) return false
           return fail(e2 || e)
         }
       }
+      if (!isCurrent()) {
+        capture.stream.getTracks().forEach(track => track.stop())
+        restoreAudioSession(capture.boosted)
+        return false
+      }
+      micStream = capture.stream
+      micSessionBoosted = capture.boosted
 
-      if (isIOS && micStream) {
+      if (isIOS) {
         const track = micStream.getAudioTracks()[0]
-        if (track) {
+        if (track?.getSettings().echoCancellation === true) {
           try {
             await track.applyConstraints(fullConstraints.audio as MediaTrackConstraints)
           } catch (e) {}
         }
+        // K 歌是“人声采集 + 媒体伴奏”同时进行，不能一直停留在通话会话。
+        // Safari 只切换会话类型，麦克风轨道仍保持采集；普通通话不调用这里。
+        if (isCurrent()) preferPlaybackDuringCapture()
       }
 
-      const eng = await ensureEngine()
+      if (!isCurrent()) return false
+      const eng = ensureEngine()
       if (!eng) {
-        micStream?.getTracks().forEach((t) => t.stop())
-        micStream = null
+        destroyAudio()
         return false
       }
+      void resumeAudioContext(eng.ctx).catch(() => { if (isCurrent()) audioBlocked.value = true })
+      if (!isCurrent()) return false
       eng.setMicStream(micStream)
+      monitorOn.value = monitorPreferred
+      eng.setMonitorVolume(monitorOn.value ? monitorVolume.value : 0)
+      if (eng.ctx.state !== 'running') audioBlocked.value = true
       void collectMicDiagnostic('request-success', undefined, {
         track: micStream.getAudioTracks()[0]?.label,
       }).then((log) => {
@@ -356,21 +462,43 @@ export const useKaraokeStore = defineStore('karaoke', () => {
       })
       return true
     } finally {
-      micRequestPending = false
+      if (generation === audioGeneration) micRequestPending = false
     }
   }
 
   function destroyAudio() {
+    audioGeneration++
+    loadGeneration++
+    timeline = null
+    clearAudience()
+    playGeneration++
+    waitingToSing = false
+    trackStart = 0
+    backingOffsetMs.value = 0
+    prepared = null
+    if (seatTimer) clearTimeout(seatTimer)
+    seatTimer = null
+    clearCountdown()
+    stopPositionLoop()
+    micRequestPending = false
+    takeSeatLoading.value = false
+    monitorOn.value = false
     closePeer()
     if (engine) {
-      void engine.dispose()
+      engine.dispose()
       engine = null
     }
     if (micStream) {
       micStream.getTracks().forEach((t) => t.stop())
       micStream = null
     }
-    audioCtx = null
+    if (audioCtx) {
+      audioCtx.onstatechange = null
+      void audioCtx.close().catch(() => {})
+      audioCtx = null
+    }
+    audioBlocked.value = false
+    loadingSong.value = false
     vocalLevel.value = 0
     restoreAudioSession(micSessionBoosted)
     micSessionBoosted = false
@@ -378,6 +506,10 @@ export const useKaraokeStore = defineStore('karaoke', () => {
 
   // ==================== WebRTC ====================
   function closePeer() {
+    peerGeneration++
+    if (meterTimer) clearInterval(meterTimer)
+    meterTimer = null
+    remoteLevel.value = 0
     if (peer) {
       peer.close()
       peer = null
@@ -387,30 +519,59 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     pendingPeerSignals = []
   }
 
-  async function connectPeer(targetId: number, initiator: boolean) {
-    if (!engine || !audioCtx) return
-    if (peer && peerId === targetId) return
+  async function connectPeer(targetId: number, initiator: boolean, retry = false) {
+    if (!engine || !audioCtx || !mySeat.value || targetId !== peerUserId.value || !roomId.value) return
+    if (peerId === targetId && !retry) return
+    const buffered = pendingPeerSignals.filter(item => item.from === targetId)
     closePeer()
-
+    const generation = peerGeneration
     peerId = targetId
+    pendingPeerSignals = buffered
     peerState.value = 'connecting'
-    peer = new KaraokePeer({
-      ctx: audioCtx,
-      polite: !initiator,
-      onSignal: (payload) => useWebSocketStore().karaokeRoomSignal(targetId, payload),
-      onState: (state) => {
-        peerState.value = state === 'connected' ? 'connected' : state === 'failed' ? 'failed' : 'connecting'
-      },
-      onRemoteStream: () => {},
-    })
-    peer.addLocalStream(engine.sendStream)
-    if (initiator) await peer.start()
-
-    const buffered = pendingPeerSignals.filter((s) => s.from === targetId)
-    pendingPeerSignals = pendingPeerSignals.filter((s) => s.from !== targetId)
-    for (const item of buffered) {
-      await peer.handleSignal(item.payload)
+    const servers = await loadCallIceServers(roomId.value)
+    if (generation !== peerGeneration || !engine || !audioCtx || !mySeat.value || peerUserId.value !== targetId) return
+    try {
+      const next = new KaraokePeer({
+        ctx: audioCtx,
+        output: engine.localMix,
+        iceServers: servers,
+        polite: !initiator,
+        onSignal: payload => {
+          if (generation === peerGeneration) useWebSocketStore().karaokeRoomSignal(targetId, payload)
+        },
+        onState: state => {
+          if (generation !== peerGeneration) return
+          peerState.value = state === 'connected' ? 'connected' : state === 'failed' ? 'failed' : 'connecting'
+          if (state === 'connected') announceReady()
+        },
+        onPlaybackBlocked: () => { if (generation === peerGeneration) audioBlocked.value = true },
+      })
+      peer = next
+      meterTimer = setInterval(() => {
+        if (document.visibilityState === 'visible') remoteLevel.value = next.getLevel()
+      }, 90)
+      next.setRemoteVolume(remoteVolume.value)
+      next.addLocalStream(engine.sendStream)
+      if (initiator) await next.start()
+      else if (retry) useWebSocketStore().karaokeRoomSignal(targetId, { type: 'restart' })
+      if (generation !== peerGeneration) return
+      for (const item of pendingPeerSignals.splice(0)) {
+        if (item.from === targetId) void next.handleSignal(item.payload)
+      }
+    } catch {
+      if (generation === peerGeneration) peerState.value = 'failed'
     }
+  }
+
+  function retryPeer() {
+    const target = peerUserId.value
+    if (!mySeat.value) {
+      for (const link of audienceLinks.values()) {
+        if (link.state === 'failed') useWebSocketStore().karaokeRoomSignal(link.uid, { type: 'restart' }, link.listener)
+      }
+      return
+    }
+    if (target && mySeat.value) void connectPeer(target, myId.value < target, true)
   }
 
   /** 根据麦位自动建立/关闭连接（服务端也会发 peer_ready，二者幂等） */
@@ -426,10 +587,131 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     void connectPeer(otherId, myId.value < otherId)
   }
 
+  // 每个旁听连接只接收各麦位的人声。只有上麦者会创建发送轨。
+  type AudienceLink = {
+    uid: number
+    listener: number
+    pc?: KaraokePeer
+    pending: unknown[]
+    state: KaraokePeerState
+  }
+  const audienceLinks = new Map<number, AudienceLink>()
+  let audienceDelayMs = 0
+  let lastEstimate = 0
+  let estimating = false
+  function clearAudience() {
+    for (const link of audienceLinks.values()) link.pc?.close()
+    audienceLinks.clear()
+    singerLevels.value = {}
+    audienceStatus.value = 'idle'
+    audienceDelayMs = 0
+    engine?.setListenerDelay(0)
+    lastEstimate = 0
+  }
+
+  function refreshAudienceStatus() {
+    const links = [...audienceLinks.values()]
+    audienceStatus.value = mySeat.value || !links.length ? 'idle'
+      : links.some(item => item.state === 'failed') ? 'failed'
+      : links.every(item => item.state === 'connected') ? 'connected' : 'connecting'
+  }
+
+  function syncAudience(listeners: KaraokeRoomStateResponse['listeners']) {
+    const eng = engine
+    const ws = useWebSocketStore()
+    const sending = !!mySeat.value
+    const mine = listeners?.find(x => ws.isCurrentConnection(x.connection_id))
+    const targets = sending ? listeners || [] : mine ? seats.value.filter(x => x.user_id) : []
+    const wanted = new Set(targets.map(x => x.connection_id))
+    for (const [id, link] of audienceLinks) {
+      if (!wanted.has(id) || sending !== (id === link.listener)) {
+        link.pc?.close()
+        audienceLinks.delete(id)
+      }
+    }
+    if (sending || !mine) {
+      if (audienceDelayMs) eng?.setListenerDelay(0)
+      audienceDelayMs = 0
+    } else if (!audienceDelayMs) {
+      // 首包到达前先留出一段播放余量，随后按实际收包统计平滑调整。
+      audienceDelayMs = 70
+      eng?.setListenerDelay(audienceDelayMs)
+    }
+    if (!eng || !roomId.value) return
+    let ice: Promise<RTCIceServer[]> | undefined
+    for (const target of targets) {
+      const id = target.connection_id
+      if (!id || !target.user_id || audienceLinks.has(id)) continue
+      const link: AudienceLink = {
+        uid: target.user_id, listener: sending ? id : mine!.connection_id, pending: [], state: 'connecting',
+      }
+      audienceLinks.set(id, link)
+      const live = () => audienceLinks.get(id) === link && engine === eng
+      ice ??= loadCallIceServers(roomId.value)
+      void ice.then(async servers => {
+        if (!live()) return
+        const next = new KaraokePeer({
+          ctx: eng.ctx, output: eng.localMix, iceServers: servers,
+          direction: sending ? 'sendonly' : 'recvonly', polite: !sending,
+          onSignal: payload => {
+            if (live()) ws.karaokeRoomSignal(link.uid, payload, link.listener, id)
+          },
+          onState: state => {
+            if (!live()) return
+            link.state = state === 'connected' ? 'connected' : state === 'failed' ? 'failed' : 'connecting'
+            refreshAudienceStatus()
+          },
+          onPlaybackBlocked: () => { if (live()) audioBlocked.value = true },
+        })
+        link.pc = next
+        next.setRemoteVolume(remoteVolume.value)
+        if (sending) {
+          next.addLocalStream(eng.sendStream)
+          await next.start()
+        }
+        for (const signal of link.pending.splice(0)) void next.handleSignal(signal)
+      }).catch(() => {
+        if (live()) { link.state = 'failed'; refreshAudienceStatus() }
+      })
+    }
+    refreshAudienceStatus()
+  }
+
+  function handleAudienceSignal(data: KaraokeRoomSignalResponse) {
+    const link = audienceLinks.get(Number(data.from_connection_id))
+    if (!link || link.uid !== Number(data.from_user_id) || link.listener !== data.listener_id) return
+    if (link.pc) void link.pc.handleSignal(data.payload)
+    else if (link.pending.length < 128) link.pending.push(data.payload)
+  }
+
+  async function alignAudience() {
+    if (estimating || mySeat.value || !audienceLinks.size || performance.now() - lastEstimate < 3000) return
+    estimating = true
+    lastEstimate = performance.now()
+    try {
+      const estimates = await Promise.all([...audienceLinks.entries()].map(async ([id, link]) => ({
+        id, link, lag: await link.pc?.estimateVocalLagMs().catch(() => null),
+      })))
+      const valid = estimates.filter(x => x.lag && Number.isFinite(x.lag) && audienceLinks.get(x.id) === x.link)
+      if (!valid.length || mySeat.value) return
+      // 只让听众端等待较慢的人声。较快的声部补差，歌手本地耳返不经过 DelayNode。
+      const slow = Math.min(350, Math.max(...valid.map(x => x.lag!)))
+      if (Math.abs(slow - audienceDelayMs) >= 8) {
+        audienceDelayMs = Math.round(slow)
+        engine?.setListenerDelay(audienceDelayMs)
+      }
+      for (const { link, lag } of valid) link.pc?.setAlignmentDelay(slow - lag!)
+    } finally {
+      estimating = false
+    }
+  }
+
   // ==================== 时钟 ====================
   async function doClockSync(samples = 8): Promise<void> {
     const ws = useWebSocketStore()
+    const generation = loadGeneration
     for (let i = 0; i < samples; i++) {
+      if (generation !== loadGeneration || !roomOpen.value) return
       ws.karaokeSync(Date.now())
       await new Promise((r) => setTimeout(r, 120))
     }
@@ -438,23 +720,88 @@ export const useKaraokeStore = defineStore('karaoke', () => {
 
   // ==================== 曲库 ====================
   async function loadSongs(keyword = '') {
+    const request = ++songRequestSeq
+    activeSongKeyword = keyword.trim()
     songLoading.value = true
+    songLoadingMore.value = false
+    songHasMore.value = false
+    songNextCursor.value = null
+    songList.value = []
     try {
       const { karaokeSongs } = await import('@/apis/karaoke')
-      const res = await karaokeSongs(keyword)
-      if (res.code === 0) {
-        songList.value = res.data.list || []
+      const res = await karaokeSongs({ keyword: activeSongKeyword })
+      if (request !== songRequestSeq) return
+      if (res.code === 0 && res.data) {
+        songList.value = Array.isArray(res.data.list) ? res.data.list : []
+        const next = Number(res.data.next_cursor)
+        songNextCursor.value = Number.isInteger(next) && next > 0 ? next : null
+        songHasMore.value = Boolean(res.data.has_more && songNextCursor.value !== null)
+        if (typeof res.data.manage_url === 'string' && /^https:\/\//.test(res.data.manage_url)) {
+          songManageUrl.value = res.data.manage_url
+        }
+      } else {
+        showKaraokeError(res.msg || '曲库加载失败，请稍后重试')
       }
     } catch (e) {
       console.error('[Karaoke] 加载曲库失败', e)
+      if (request === songRequestSeq) showKaraokeError('曲库服务暂时不可用，请稍后重试')
     } finally {
-      songLoading.value = false
+      if (request === songRequestSeq) songLoading.value = false
+    }
+  }
+
+  async function loadMoreSongs() {
+    if (!songHasMore.value || songNextCursor.value === null || songLoading.value || songLoadingMore.value) return
+    const request = songRequestSeq
+    const cursor = songNextCursor.value
+    songLoadingMore.value = true
+    try {
+      const { karaokeSongs } = await import('@/apis/karaoke')
+      const res = await karaokeSongs({ keyword: activeSongKeyword, cursor })
+      if (request !== songRequestSeq) return
+      if (res.code !== 0 || !res.data) {
+        showKaraokeError(res.msg || '加载更多歌曲失败')
+        return
+      }
+      const existing = new Set(songList.value.map(item => item.id))
+      const nextItems: KaraokeRoomSong[] = Array.isArray(res.data.list) ? res.data.list : []
+      songList.value.push(...nextItems.filter((item: KaraokeRoomSong) => !existing.has(item.id)))
+      const next = Number(res.data.next_cursor)
+      songNextCursor.value = Number.isInteger(next) && next > 0 ? next : null
+      songHasMore.value = Boolean(res.data.has_more && songNextCursor.value !== null)
+    } catch (e) {
+      console.error('[Karaoke] 加载更多歌曲失败', e)
+      if (request === songRequestSeq) showKaraokeError('加载更多歌曲失败，请稍后重试')
+    } finally {
+      if (request === songRequestSeq) songLoadingMore.value = false
     }
   }
 
   // ==================== 房间生命周期 ====================
+  function resetSong() {
+    playGeneration++
+    loadGeneration++
+    trackStart = 0
+    waitingToSing = false
+    prepared = null
+    timeline = null
+    loadingSong.value = false
+    clearAudience()
+    engine?.stopAccompaniment()
+    clearCountdown()
+    stopPositionLoop()
+    phase.value = 'idle'
+    song.value = null
+    lines.value = []
+    positionMs.value = 0
+    currentLineIndex.value = -1
+    currentProgress.value = 0
+    vocalLevel.value = 0
+  }
+
   function resetRoomState() {
     clearKaraokeError()
+    invitation.value = null
     phase.value = 'idle'
     song.value = null
     lines.value = []
@@ -489,29 +836,27 @@ export const useKaraokeStore = defineStore('karaoke', () => {
   function enterRoom(id: number) {
     bindEvents()
     if (roomOpen.value && roomId.value === id) {
-      useWebSocketStore().karaokeRoomQuery()
+      handleResync()
       return
     }
     exitRoom()
+    readMix()
     roomId.value = id
     roomOpen.value = true
     resetRoomState()
-    useWebSocketStore().karaokeRoomOpen()
+    handleResync()
   }
 
   function exitRoom() {
-    if (mySeat.value && roomId.value) {
-      useWebSocketStore().karaokeRoomSeat('leave')
-    }
-    stopStartSwitchTimer()
-    stopPositionLoop()
-    if (countdownTimer) {
-      clearInterval(countdownTimer)
-      countdownTimer = null
-    }
+    if (!roomOpen.value) return
     finalizeScore()
-    closePeer()
+    if (roomId.value && useWebSocketStore().currentRoomId === roomId.value) {
+      useWebSocketStore().karaokeRoomOpen(false)
+    }
     destroyAudio()
+    linkReady.value = false
+    openingRoom = false
+    clock.reset()
     roomOpen.value = false
     roomId.value = null
     resetRoomState()
@@ -519,18 +864,37 @@ export const useKaraokeStore = defineStore('karaoke', () => {
 
   // ==================== 麦位 ====================
   async function takeSeat(seat: 1 | 2) {
-    if (!roomOpen.value) return
-    if (mySeat.value) return
+    if (!roomOpen.value || !linkReady.value || mySeat.value || takeSeatLoading.value) return
+    if (useVoiceCallStore().isBusy) return showKaraokeError('请先结束语音通话再上麦')
+    if (!ensureEngine()) return showKaraokeError('音频引擎初始化失败')
     takeSeatLoading.value = true
-    const ok = await ensureMic()
-    if (!ok) {
-      takeSeatLoading.value = false
+    const generation = audioGeneration
+    const inviteId = invitation.value?.to === myId.value ? invitation.value.id : undefined
+    const ok = await ensureMic().catch(() => false)
+    if (generation !== audioGeneration) return
+    if (!ok || !linkReady.value || !useWebSocketStore().karaokeRoomSeat('take', seat, undefined, inviteId)) {
+      if (!ok && engine && song.value && !micStream) {
+        takeSeatLoading.value = false
+        return
+      }
+      destroyAudio()
+      handleResync()
+      if (ok) showKaraokeError('房间连接已断开，请稍后重新上麦')
       return
     }
-    useWebSocketStore().karaokeRoomSeat('take', seat)
-    setTimeout(() => {
-      takeSeatLoading.value = false
-    }, 2500)
+    seatTimer = setTimeout(() => {
+      if (generation !== audioGeneration || mySeat.value) return
+      useWebSocketStore().karaokeRoomSeat('leave')
+      destroyAudio()
+      showKaraokeError('上麦超时，请重试')
+    }, 8000)
+  }
+
+  function inviteSinger(id: number) {
+    if (mySeat.value && !peerSeat.value && !invitation.value) useWebSocketStore().karaokeRoomSeat('invite', undefined, id)
+  }
+  function declineInvitation() {
+    if (invitation.value) useWebSocketStore().karaokeRoomSeat('decline', undefined, undefined, invitation.value.id)
   }
 
   function leaveSeat() {
@@ -543,7 +907,6 @@ export const useKaraokeStore = defineStore('karaoke', () => {
         : s
     )
     useWebSocketStore().karaokeRoomSeat('leave')
-    closePeer()
     destroyAudio()
     stopPositionLoop()
     stopStartSwitchTimer()
@@ -591,118 +954,168 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     useWebSocketStore().karaokeRoomQueue('next')
   }
 
-  async function prepareRoomSong(data: KaraokeRoomSongResponse): Promise<void> {
-    const full = data.song as KaraokeRoomSong
-    if (!full || !full.accompaniment_url) return
-
-    const key = `${full.id}:${data.state}:${data.start_at || 0}`
-    if (prepared && prepared.key === key) {
-      await prepared.promise
+  function announceReady() {
+    if (!waitingToSing || !mySeat.value || !roomOpen.value || !engine) return
+    if (audioCtx?.state !== 'running') {
+      audioBlocked.value = true
       return
     }
+    if (peerUserId.value && peerState.value !== 'connected') return
+    if (useWebSocketStore().karaokeRoomReady(3000, 0, song.value?.id)) waitingToSing = false
+  }
 
-    const run = (async () => {
-      loadingSong.value = true
-      const isNewSong = !song.value || song.value.id !== full.id
-      song.value = full
-      phase.value = (data.state as KaraokePhase) || 'loading'
-
-      const parsed = full.lyrics_text ? parseLrc(full.lyrics_text) : { lines: [], hasWordLevel: false }
-      lines.value = parsed.lines
-      hasWordLevel.value = parsed.hasWordLevel
-
-      if (isNewSong) {
-        scoreTotal.value = 0
-        scoreLines.value = []
-        scoreLineIndex = -1
-        scoreFrames = 0
-        scoreVoiced = 0
-        songFrames = 0
-        songVoiced = 0
-        scoreSent = false
-      }
-
-      const eng = await ensureEngine()
-      if (!eng) throw new Error('音频引擎初始化失败')
-      if (mySeat.value && !(await ensureMic())) throw new Error('麦克风不可用')
-
-      await eng.loadAccompaniment(full.accompaniment_url, true)
-      eng.setReverb(reverb.value)
-      eng.setMonitorVolume(monitorOn.value ? monitorVolume.value : 0)
-      eng.setAccompanimentVolume(accompVolume.value)
-      eng.setSendMuted(mySeat.value?.muted ?? false)
-
-      if (data.state === 'loading') {
-        clock.reset()
-        await doClockSync(6)
-        useWebSocketStore().karaokeRoomReady(3000, 0)
-        phase.value = 'loading'
-      } else if (data.state === 'singing') {
-        clock.reset()
-        await doClockSync(4)
-        await scheduleStart(Number(data.start_at || 0), Number(data.offset_ms || 0))
-      } else if (data.state === 'paused') {
-        eng.pause()
+  function applyTimeline(next: NonNullable<typeof timeline>) {
+    timeline = next
+    if (!engine || loadingSong.value || !prepared) return
+    if (next.state === 'loading') {
+      waitingToSing = !!mySeat.value && !readyUsers.value.includes(myId.value)
+      announceReady()
+      return
+    }
+    waitingToSing = false
+    if (next.state === 'paused') {
+      if (phase.value !== 'paused' || trackStart) {
+        playGeneration++
+        clearCountdown()
+        engine.pause()
         stopPositionLoop()
-        phase.value = 'paused'
-        positionMs.value = Number(data.position_ms || data.offset_ms || 0)
+      }
+      trackStart = 0
+      phase.value = 'paused'
+      positionMs.value = Number(next.position_ms ?? next.offset_ms ?? 0)
+      updateLyrics()
+    } else if (next.state === 'singing') {
+      const start = Number(next.start_at)
+      const offset = Number(next.offset_ms || 0)
+      if (start !== trackStart || trackOffset !== offset) void scheduleStart(start, offset)
+    }
+  }
+
+  async function prepareRoomSong(data: KaraokeRoomSongResponse): Promise<void> {
+    const full = data.song
+    if (!roomOpen.value || !full?.accompaniment_url || useVoiceCallStore().isBusy) return
+    const activeEngine = ensureEngine()
+    if (!activeEngine) return showKaraokeError('音频引擎初始化失败')
+    const url = full.accompaniment_url
+    const key = `${full.id}:${url}`
+    if (prepared === key) {
+      applyTimeline(data)
+      return
+    }
+    prepared = key
+    timeline = data
+    const generation = ++loadGeneration
+    playGeneration++
+    waitingToSing = false
+    trackStart = 0
+    const current = () => generation === loadGeneration && activeEngine === engine
+    loadingSong.value = true
+    phase.value = 'loading'
+    song.value = full
+    const parsed = full.lyrics_text ? parseLrc(full.lyrics_text) : { lines: [], hasWordLevel: false }
+    lines.value = parsed.lines
+    hasWordLevel.value = parsed.hasWordLevel
+    scoreTotal.value = 0
+    scoreLines.value = []
+    scoreLineIndex = -1
+    scoreFrames = scoreVoiced = songFrames = songVoiced = 0
+    scoreSent = false
+    stopPositionLoop()
+    clearCountdown()
+    clock.reset()
+    try {
+      await Promise.all([
+        activeEngine.loadAccompaniment(url, Number(full.duration_ms || 0)),
+        doClockSync(data.state === 'loading' ? 6 : 4),
+      ])
+      if (!current()) return
+      if (!clock.isSynced) throw new Error('未完成对时')
+      if (!full.duration_ms && Number.isFinite(activeEngine.duration)) {
+        song.value = { ...full, duration_ms: Math.round(activeEngine.duration * 1000) }
       }
       loadingSong.value = false
-    })()
+      if (timeline) applyTimeline(timeline)
+    } catch {
+      if (!current()) return
+      loadingSong.value = false
+      prepared = null
+      activeEngine.stopAccompaniment()
+      showKaraokeError('伴奏加载或对时失败，请重新同步')
+    }
+  }
 
-    prepared = { key, promise: run }
-    await run
+  function outputLeadMs(ctx: AudioContext) {
+    const stamp = ctx.getOutputTimestamp?.()
+    const elapsed = stamp?.performanceTime ? performance.now() - stamp.performanceTime : Infinity
+    const measured = stamp?.contextTime && elapsed >= 0 && elapsed < 250
+      ? (ctx.currentTime - stamp.contextTime) * 1000 - elapsed : 0
+    const reported = ((ctx.baseLatency || 0) + (ctx.outputLatency || 0)) * 1000
+    return Math.min(350, measured > 0 ? measured : reported) + 6
+  }
+
+  function clearCountdown() {
+    stopStartSwitchTimer()
+    if (countdownTimer) clearInterval(countdownTimer)
+    countdownTimer = null
+    countdown.value = 0
   }
 
   async function scheduleStart(startAt: number, offsetMs: number): Promise<void> {
-    const eng = await ensureEngine()
-    if (!eng) return
-    const ctx = (eng as any).ctx as AudioContext
-
-    const serverNow = clock.serverNow()
-    const delayMs = clock.isSynced ? startAt - serverNow : 3000
-    const lateMs = Math.max(0, -delayMs)
-    const waitMs = Math.max(0, delayMs)
-    const offsetSec = Math.max(0, offsetMs / 1000 + lateMs / 1000)
-    const outputLatency = (ctx as any).outputLatency ?? ctx.baseLatency ?? 0
-    const whenCtx = ctx.currentTime + waitMs / 1000 - outputLatency
-
-    stopStartSwitchTimer()
-    phase.value = 'countdown'
-    countdown.value = Math.max(0, Math.ceil(waitMs / 1000))
-    if (countdownTimer) clearInterval(countdownTimer)
-    countdownTimer = setInterval(() => {
-      countdown.value = Math.max(0, countdown.value - 1)
-      if (countdown.value <= 0 && countdownTimer) {
-        clearInterval(countdownTimer)
-        countdownTimer = null
-      }
-    }, 1000)
-
-    if (waitMs > 300) {
+    const activeEngine = engine
+    if (!activeEngine || !Number.isFinite(startAt) || !startAt || !Number.isFinite(offsetMs)) return
+    const generation = ++playGeneration
+    const context = activeEngine.ctx
+    trackStart = startAt
+    trackOffset = offsetMs
+    clearCountdown()
+    stopPositionLoop()
+    const remaining = startAt - clock.serverNow()
+    const advance = outputLeadMs(context) + backingOffsetMs.value
+    const when = context.currentTime + (remaining - advance) / 1000
+    phase.value = remaining > 0 ? 'countdown' : 'singing'
+    if (remaining > 0) {
+      const tick = () => { countdown.value = Math.max(0, Math.ceil((startAt - clock.serverNow()) / 1000)) }
+      tick()
+      countdownTimer = setInterval(tick, 200)
       startSwitchTimer = setTimeout(() => {
-        startSwitchTimer = null
-        if (phase.value === 'countdown') phase.value = 'singing'
-      }, waitMs)
+        if (playGeneration !== generation) return
+        clearCountdown()
+        phase.value = 'singing'
+      }, remaining)
     }
-
-    try {
-      await eng.start(whenCtx, offsetSec)
-    } catch (e: any) {
-      stopStartSwitchTimer()
-      if (countdownTimer) {
-        clearInterval(countdownTimer)
-        countdownTimer = null
-      }
-      phase.value = 'idle'
-      showKaraokeError(e.message || '伴奏播放失败')
+    startPositionLoop()
+    if (context.state !== 'running') {
+      audioBlocked.value = true
       return
     }
+    try {
+      await activeEngine.start(when, offsetMs / 1000)
+    } catch {
+      if (generation !== playGeneration) return
+      clearCountdown()
+      audioBlocked.value = true
+    }
+  }
 
-    startCtxTime = Math.max(ctx.currentTime, whenCtx)
-    startOffsetSec = offsetSec
-    if (waitMs <= 300) phase.value = 'singing'
-    startPositionLoop()
+  function setBackingOffset(value: number) {
+    if (!Number.isFinite(value)) return
+    backingOffsetMs.value = Math.max(-250, Math.min(250, Math.round(value)))
+    if (trackStart && (phase.value === 'singing' || phase.value === 'countdown')) {
+      void scheduleStart(trackStart, trackOffset)
+    }
+  }
+
+  async function followFirstSeat() {
+    const connection = peer
+    if (!connection || !audioCtx || mySeat.value?.seat !== 2) return
+    const estimate = await connection.estimateVocalLagMs().catch(() => null)
+    if (connection !== peer || !audioCtx) return
+    if (!estimate) {
+      showKaraokeError('还没有足够的人声数据，请稍后再试或手动微调')
+      return
+    }
+    const delay = estimate + outputLeadMs(audioCtx) - 6
+    setBackingOffset(-Math.round(delay / 5) * 5)
   }
 
   function pause() {
@@ -731,22 +1144,38 @@ export const useKaraokeStore = defineStore('karaoke', () => {
   }
 
   // ==================== 播放位置/歌词/评分 ====================
+  function updateLyrics() {
+    if (!lines.value.length) return
+    const lyricTime = positionMs.value - Number(song.value?.lyrics_offset_ms || 0)
+    const idx = findLineIndex(lines.value, lyricTime)
+    currentLineIndex.value = idx
+    currentProgress.value = idx < 0 ? 0 : lineCharProgress(lines.value[idx], lyricTime)
+  }
+
   function startPositionLoop() {
     stopPositionLoop()
+    let nextCheck = 0
+    let meterAt = 0
     const tick = () => {
       if (!engine) return
-      const ctx = (engine as any).ctx as AudioContext
-      const elapsed = Math.max(0, ctx.currentTime - startCtxTime)
-      positionMs.value = Math.round((startOffsetSec + elapsed) * 1000)
-
-      if (lines.value.length > 0) {
-        const idx = findLineIndex(lines.value, positionMs.value)
-        if (idx !== currentLineIndex.value) currentLineIndex.value = idx
-        if (idx >= 0 && idx < lines.value.length) {
-          currentProgress.value = lineCharProgress(lines.value[idx], positionMs.value)
+      const elapsed = clock.serverNow() - trackStart
+      positionMs.value = Math.round(trackOffset + Math.max(0, elapsed - audienceDelayMs))
+      if (!mySeat.value && elapsed >= meterAt) {
+        meterAt = elapsed + 100
+        singerLevels.value = Object.fromEntries(Array.from(audienceLinks.values(), link => [link.uid, link.pc?.getLevel() ?? 0]))
+      }
+      if (elapsed >= nextCheck && engine.ctx.state === 'running') {
+        nextCheck = elapsed + 1000
+        if (!mySeat.value) void alignAudience()
+        const expected = trackOffset + elapsed + outputLeadMs(engine.ctx) + backingOffsetMs.value
+        engine.alignPosition(expected / 1000)
+        if (mySeat.value && engine.duration && positionMs.value >= engine.duration * 1000 + 300) {
+          if (!peerUserId.value || myId.value < peerUserId.value) endSong()
+          return
         }
       }
 
+      updateLyrics()
       sampleScore()
       rafId = requestAnimationFrame(tick)
     }
@@ -816,52 +1245,85 @@ export const useKaraokeStore = defineStore('karaoke', () => {
 
   // ==================== 远端音量 ====================
   function setRemoteVolume(value: number) {
-    const safe = Math.max(0, Math.min(2, value))
+    const safe = volume(value, 3, remoteVolume.value)
     remoteVolume.value = safe
     peer?.setRemoteVolume(safe)
+    for (const link of audienceLinks.values()) link.pc?.setRemoteVolume(safe)
+    saveMix()
   }
 
   // ==================== 控制 ====================
   function setReverb(preset: ReverbPreset) {
     reverb.value = preset
     engine?.setReverb(preset)
+    saveMix()
   }
 
   function setAccompVolume(v: number) {
-    accompVolume.value = v
-    engine?.setAccompanimentVolume(v)
+    accompVolume.value = volume(v, 1.5, accompVolume.value)
+    engine?.setAccompanimentVolume(accompVolume.value)
+    saveMix()
   }
 
   function setMonitorVolume(v: number) {
-    monitorVolume.value = v
-    engine?.setMonitorVolume(monitorOn.value ? v : 0)
+    monitorVolume.value = volume(v, 1.5, monitorVolume.value)
+    engine?.setMonitorVolume(monitorOn.value ? monitorVolume.value : 0)
+    saveMix()
   }
 
   function toggleMonitor() {
+    if (!mySeat.value || !engine) return
     monitorOn.value = !monitorOn.value
+    monitorPreferred = monitorOn.value
+    saveMix()
     engine?.setMonitorVolume(monitorOn.value ? monitorVolume.value : 0)
   }
 
   async function resumeAudio() {
-    const voiceCall = useVoiceCallStore()
-    const ctx = await voiceCall.ensureAudioContextForKaraoke()
-    if (ctx) {
-      try {
-        await ctx.resume()
-      } catch (e) {}
-    }
-    audioBlocked.value = !!ctx && ctx.state !== 'running'
-    if (!audioBlocked.value) {
-      useWebSocketStore().karaokeRoomQuery()
-    }
+    const ctx = audioCtx
+    if (!ctx) return
+    audioBlocked.value = false
+    void peer?.resume()
+    for (const link of audienceLinks.values()) void link.pc?.resume()
+    await resumeAudioContext(ctx).catch(() => {})
+    if (ctx !== audioCtx) return
+    if (ctx.state !== 'running') audioBlocked.value = true
+    else if (waitingToSing) announceReady()
+    else if (trackStart && (phase.value === 'singing' || phase.value === 'countdown')) {
+      await scheduleStart(trackStart, trackOffset)
+    } else handleResync()
   }
 
   function handleResync() {
-    if (!roomOpen.value) return
-    const ctx = engine ? ((engine as any).ctx as AudioContext) : null
-    if (ctx && ctx.state !== 'running') audioBlocked.value = true
-    useWebSocketStore().karaokeRoomQuery()
+    const ws = useWebSocketStore()
+    if (!roomOpen.value || ws.currentRoomId !== roomId.value || openingRoom || useVoiceCallStore().isBusy) return
+    if (audioCtx && audioCtx.state !== 'running') audioBlocked.value = true
+    if (engine && prepared && !loadingSong.value && clock.syncAge > 30000) void doClockSync(3)
+    openingRoom = ws.karaokeRoomOpen()
   }
+
+  watch(() => useWebSocketStore().currentRoomId, joined => {
+    if (!roomOpen.value) return
+    if (joined === roomId.value) handleResync()
+    else {
+      linkReady.value = false
+      openingRoom = false
+      if (engine || micRequestPending) destroyAudio()
+      resetRoomState()
+    }
+  })
+
+  watch(() => useVoiceCallStore().isBusy, busy => {
+    if (!roomOpen.value) return
+    if (busy) {
+      if (mySeat.value || takeSeatLoading.value) exitRoom()
+      else {
+        if (useWebSocketStore().currentRoomId === roomId.value) useWebSocketStore().karaokeRoomOpen(false)
+        destroyAudio()
+        resetSong()
+      }
+    } else handleResync()
+  })
 
   // ==================== 信令绑定 ====================
   function bindEvents() {
@@ -870,14 +1332,17 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     const ws = useWebSocketStore()
 
     ws.setOnKaraokeRoomState((data) => {
+      if (!roomOpen.value || Number(data.room_id) !== roomId.value) return
+      openingRoom = false
       if (data.open === false) {
-        if (roomOpen.value) {
-          message.error('K 歌房未初始化', 6)
-          exitRoom()
-        }
+        message.error('K 歌房未初始化', 6)
+        exitRoom()
         return
       }
 
+      linkReady.value = true
+      const previouslySeated = !!mySeat.value
+      invitation.value = data.invitation || null
       if (typeof data.host_id === 'number') hostId.value = data.host_id
       if (Array.isArray(data.seats)) {
         seats.value = [1, 2].map((seat) => {
@@ -885,47 +1350,37 @@ export const useKaraokeStore = defineStore('karaoke', () => {
           return found || { seat, user_id: null, nickname: '', avatar: '', muted: false }
         })
       }
-      if (data.state) phase.value = data.state as KaraokePhase
+      if (mySeat.value) {
+        if (seatTimer) clearTimeout(seatTimer)
+        seatTimer = null
+        takeSeatLoading.value = false
+        engine?.setSendMuted(mySeat.value.muted)
+      }
+      if (previouslySeated && !mySeat.value && !takeSeatLoading.value) destroyAudio()
+      if (!previouslySeated && mySeat.value) {
+        clearAudience()
+      }
       if (Array.isArray(data.ready_users)) readyUsers.value = data.ready_users.map(Number)
       if (Array.isArray(data.queue)) queue.value = data.queue
       if (data.scores) scores.value = data.scores
 
-      const fullSong = data.song && 'accompaniment_url' in data.song && data.song.accompaniment_url
-      if (fullSong && (data.state === 'loading' || data.state === 'singing' || data.state === 'paused')) {
-        if (mySeat.value) {
+      if (data.song && data.state && data.state !== 'idle') {
+        if ('accompaniment_url' in data.song && data.song.accompaniment_url) {
           void prepareRoomSong({
-            type: 'karaoke_room_song',
-            song: data.song as KaraokeRoomSongPayload,
-            state: data.state as string,
-            start_at: data.start_at,
-            offset_ms: data.offset_ms,
-            position_ms: data.position_ms,
-            lead_ms: data.lead_ms,
-          }).catch((e) => {
-            showKaraokeError(e?.message || '伴奏加载失败')
+            type: 'karaoke_room_song', song: data.song as KaraokeRoomSongPayload,
+            state: data.state, start_at: data.start_at, offset_ms: data.offset_ms, position_ms: data.position_ms,
           })
-        } else {
-          // 观众只展示歌曲/歌词，不本地播放伴奏，否则会和麦上声音叠在一起
-          const full = data.song as KaraokeRoomSongPayload
-          song.value = full as KaraokeRoomSong
-          const parsed = full.lyrics_text ? parseLrc(full.lyrics_text) : { lines: [], hasWordLevel: false }
-          lines.value = parsed.lines
-          hasWordLevel.value = parsed.hasWordLevel
-          if (typeof data.position_ms === 'number') positionMs.value = data.position_ms
+        } else if (prepared && song.value?.id === data.song.id) {
+          applyTimeline({ ...data, state: data.state })
         }
-      }
-
-      if (!mySeat.value) {
-        closePeer()
-        if (engine) destroyAudio()
-        if (phase.value === 'idle') {
-          stopPositionLoop()
-          song.value = null
-          lines.value = []
-          positionMs.value = 0
-        }
+        syncAudience(data.listeners)
+      } else if (data.state === 'idle') {
+        clearAudience()
+        if (song.value) resetSong()
+        if (!mySeat.value && !takeSeatLoading.value && engine) destroyAudio()
       }
       syncPeerFromSeats()
+      announceReady()
     })
 
     ws.setOnKaraokePeerReady((data) => {
@@ -940,6 +1395,7 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     })
 
     ws.setOnKaraokeRoomMic((data) => {
+      if (!roomOpen.value) return
       const target = seats.value.find((s) => Number(s.user_id) === Number(data.user_id))
       if (target) target.muted = !!data.muted
       if (Number(data.user_id) === myId.value) {
@@ -949,10 +1405,12 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     })
 
     ws.setOnKaraokeRoomSignal((data) => {
+      if (data.listener_id) return handleAudienceSignal(data)
       const from = Number(data.from_user_id)
+      if (!roomOpen.value || !mySeat.value || from !== peerUserId.value) return
       if (peer && peerId === from) {
         void peer.handleSignal(data.payload)
-      } else {
+      } else if (pendingPeerSignals.length < 128) {
         pendingPeerSignals.push({ from, payload: data.payload })
       }
     })
@@ -964,53 +1422,23 @@ export const useKaraokeStore = defineStore('karaoke', () => {
       })
     })
 
-    ws.setOnKaraokeRoomStart((data) => {
-      void (async () => {
-        if (prepared) await prepared.promise
-        if (!mySeat.value) return
-        await scheduleStart(Number(data.start_at), Number(data.offset_ms || 0))
-      })()
+    ws.setOnKaraokeRoomStart(data => {
+      if (roomOpen.value && Number(data.song.id) === Number(song.value?.id)) applyTimeline({ ...data, state: 'singing' })
     })
-
-    ws.setOnKaraokeRoomPaused((data) => {
-      engine?.pause()
-      stopStartSwitchTimer()
-      if (countdownTimer) {
-        clearInterval(countdownTimer)
-        countdownTimer = null
-      }
-      stopPositionLoop()
-      phase.value = 'paused'
-      positionMs.value = Number(data.position_ms || 0)
+    ws.setOnKaraokeRoomPaused(data => {
+      if (roomOpen.value && song.value) applyTimeline({ ...data, state: 'paused' })
     })
-
-    ws.setOnKaraokeRoomResumed((data) => {
-      if (!mySeat.value) return
-      void scheduleStart(Number(data.start_at), Number(data.offset_ms || 0))
+    ws.setOnKaraokeRoomResumed(data => {
+      if (roomOpen.value && song.value) applyTimeline({ ...data, state: 'singing' })
     })
-
-    ws.setOnKaraokeRoomSeeked((data) => {
-      if (!mySeat.value) return
-      void scheduleStart(Number(data.start_at), Number(data.offset_ms || 0))
+    ws.setOnKaraokeRoomSeeked(data => {
+      if (roomOpen.value && song.value) applyTimeline({ ...data, state: 'singing' })
     })
 
     ws.setOnKaraokeRoomEnded((data) => {
+      if (!roomOpen.value) return
       finalizeScore()
-      engine?.pause()
-      stopStartSwitchTimer()
-      if (countdownTimer) {
-        clearInterval(countdownTimer)
-        countdownTimer = null
-      }
-      stopPositionLoop()
-      phase.value = 'idle'
-      song.value = null
-      lines.value = []
-      positionMs.value = 0
-      countdown.value = 0
-      currentLineIndex.value = -1
-      currentProgress.value = 0
-      vocalLevel.value = 0
+      resetSong()
       if (data.reason === 'no_singer') {
         message.info('没有人在麦上了，本曲结束')
       }
@@ -1024,13 +1452,22 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     })
 
     ws.setOnKaraokeError((data) => {
+      if (!roomOpen.value) return
+      openingRoom = false
       showKaraokeError(data.msg || 'K 歌操作失败')
-      if (data.code === 'seat_taken' || data.code === 'busy') {
+      if (takeSeatLoading.value && !mySeat.value) {
+        ws.karaokeRoomOpen(false)
+        destroyAudio()
+        handleResync()
+        return
+      }
+      if (data.code === 'seat_taken' || data.code === 'busy' || data.code === 'invite_required') {
         ws.karaokeRoomQuery()
       }
     })
 
     ws.setOnKaraokeSyncAck((data) => {
+      if (!roomOpen.value || !engine) return
       clock.addSample(data.t1, data.t2, data.t3, Date.now())
       syncQuality.value = clock.quality
     })
@@ -1038,7 +1475,7 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState !== 'visible' || !roomOpen.value) return
-        const ctx = engine ? ((engine as any).ctx as AudioContext) : null
+        const ctx = audioCtx
         if (ctx && ctx.state !== 'running') audioBlocked.value = true
       })
     }
@@ -1056,6 +1493,11 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     readyUsers,
     scores,
     peerState,
+    linkReady,
+    backingOffsetMs,
+    setBackingOffset,
+    followFirstSeat,
+    retryPeer,
     takeSeatLoading,
     errorMessage,
     clearError: clearKaraokeError,
@@ -1081,8 +1523,14 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     reverb,
     accompVolume,
     monitorVolume,
+    directMonitor,
+    setDirectMonitor,
+    invitation,
+    audienceStatus,
+    singerLevels,
     monitorOn,
     remoteVolume,
+    remoteLevel,
     syncQuality,
     audioBlocked,
     micLog,
@@ -1094,12 +1542,17 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     // 曲库
     songList,
     songLoading,
+    songLoadingMore,
+    songHasMore,
+    songManageUrl,
     // 方法
     bindEvents,
     enterRoom,
     exitRoom,
     takeSeat,
     leaveSeat,
+    inviteSinger,
+    declineInvitation,
     toggleMic,
     requestSong,
     addToQueue,
@@ -1120,5 +1573,6 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     hideMicDiagnostic,
     copyMicLog,
     loadSongs,
+    loadMoreSongs,
   }
 })

@@ -715,7 +715,7 @@
                     <div class="v2vc-sheet-row">
                       <div class="v2vc-sheet-row__text">
                         <span>耳返</span>
-                        <small>{{ call.muted && call.sidetone ? '闭麦时暂停，开麦后自动恢复' : '听到自己的声音，建议佩戴耳机' }}</small>
+                        <small>{{ call.muted && call.sidetone ? '闭麦时暂停，开麦后自动恢复' : '建议使用有线耳机，蓝牙可能有延迟' }}</small>
                       </div>
                       <button
                         type="button"
@@ -734,18 +734,38 @@
                         <span>耳返音色</span>
                         <small>仅调整自己听到的声音</small>
                       </div>
-                      <div class="v2vc-seg is-two">
+                      <div class="v2vc-seg">
                         <button
                           v-for="t in SIDETONE_TONES"
                           :key="t.value"
                           type="button"
                           class="v2vc-seg__btn"
                           :class="{ 'is-active': call.sidetoneTone === t.value }"
+                          :aria-pressed="call.sidetoneTone === t.value"
                           @click="call.setSidetoneTone(t.value)"
                         >
                           {{ t.label }}
                         </button>
                       </div>
+                    </div>
+
+                    <div v-if="call.sidetoneTone === 'studio'" class="v2vc-sheet-row is-col">
+                      <div class="v2vc-sheet-row__inline">
+                        <span>耳返空间感</span>
+                        <output class="tabular">{{ Math.round(call.sidetoneSpace * 100) }}%</output>
+                      </div>
+                      <input
+                        class="v2vc-range"
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        aria-label="耳返空间感"
+                        :style="{ '--v2vc-pct': `${Math.round(call.sidetoneSpace * 100)}%` }"
+                        :disabled="!call.sidetone"
+                        :value="call.sidetoneSpace"
+                        @input="call.setSidetoneSpace(Number(($event.target as HTMLInputElement).value))"
+                      />
                     </div>
 
                     <div class="v2vc-sheet-row is-col">
@@ -1047,8 +1067,9 @@ const FPS_OPTIONS: { value: ScreenFrameRate; label: string }[] = [
 ]
 
 const SIDETONE_TONES: { value: SidetoneTone; label: string }[] = [
-  { value: 'natural', label: '原声 · 低延迟' },
-  { value: 'warm', label: '温暖 · 柔和' }
+  { value: 'natural', label: '原声' },
+  { value: 'warm', label: '温暖' },
+  { value: 'studio', label: '唱歌' }
 ]
 
 const captureStatus = (key: CaptureProcessingKey) => {
@@ -2526,6 +2547,7 @@ function handleDeclineCall() {
 }
 
 .v2vc-sheet-card {
+  flex-shrink: 0;
   border-radius: 15px;
   background: var(--v2-bg-surface);
   overflow: hidden;
@@ -2596,8 +2618,6 @@ function handleDeclineCall() {
   padding: 3px;
   border-radius: 10px;
   background: var(--v2-bg-canvas);
-
-  &.is-two { grid-template-columns: 1fr 1fr; }
 }
 
 .v2vc-seg__btn {

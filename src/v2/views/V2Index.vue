@@ -127,8 +127,14 @@
 
         <!-- 核心聊天 + 平铺双人笔记栏 -->
         <div v-show="showChat" class="v2-chat-stage">
+        <KaraokeRoom
+          v-if="isKaraokeRoomView"
+          :room-name="currentRoom?.name || 'K歌房'"
+          :show-back="isMobile && mobileChatOpen"
+          @back="closeMobileChat"
+        />
         <!-- 桌面未选房间时的极简温润留白画布 -->
-        <section v-if="!currentRoom" class="v2-welcome">
+        <section v-else-if="!currentRoom" class="v2-welcome">
           <div class="v2-welcome__stage">
             <div class="v2-welcome__mark" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -317,12 +323,6 @@
 
     <ListenPill />
 
-    <KaraokeRoom
-      v-if="KARAOKE_ENABLED && karaokeStore.roomOpen"
-      :room-name="currentRoom?.name || 'K歌房'"
-      @close="karaokeStore.exitRoom()"
-    />
-
     <!-- 纯原生手写：创建房间弹窗（零 AntD） -->
     <V2Modal :open="createRoomVisible" title="创建房间" width="430px" @close="resetCreateRoomForm">
       <form class="v2-form" @submit.prevent="submitCreateRoom">
@@ -369,12 +369,12 @@
               :class="{ 'is-active': createRoomForm.room_type === 'karaoke' }"
               @click="createRoomForm.room_type = 'karaoke'"
             >
-              K 歌房
+              K 歌房 · 双人合唱
             </button>
           </div>
         </div>
 
-        <div class="v2-form-toggle">
+        <div v-if="createRoomForm.room_type === 'chat'" class="v2-form-toggle">
           <div class="v2-form-toggle__text">
             <span class="v2-form-toggle__title">设为亲密房间</span>
             <span class="v2-form-toggle__sub">限 2 人加入，解锁亲密等级与双人笔记（创建后也可随时更改）</span>
@@ -541,7 +541,6 @@ const sidebarCollapsed = ref(false)
 const {
   userStore,
   intimacyStore,
-  karaokeStore,
   isDarkMode,
   messageListRef,
   inputBarRef,
@@ -874,6 +873,7 @@ const welcomeGreeting = computed(() => {
   if (h < 18) return '午后好'
   return '晚上好'
 })
+const isKaraokeRoomView = computed(() => KARAOKE_ENABLED && !!currentRoom.value?.isKaraoke)
 
 const myDisplayName = computed(() => userStore.userInfo?.nick_name || '用户')
 const myAvatarUrl = computed(() => {

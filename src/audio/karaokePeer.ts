@@ -5,18 +5,15 @@
  * 采用 Perfect Negotiation 的确定性角色：麦位用户 ID 较小的一侧负责发 offer。
  */
 
-const ICE_SERVERS: RTCIceServer[] = [
-  { urls: 'stun:stun.qq.com:3478' },
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-]
-
 export interface KaraokePeerOptions {
   ctx: AudioContext
+  iceServers: RTCIceServer[]
   polite: boolean
+  direction?: 'sendonly' | 'recvonly'
+  output: AudioNode
   onSignal: (payload: any) => void
   onState?: (state: RTCPeerConnectionState) => void
-  onRemoteStream?: (stream: MediaStream) => void
+  onPlaybackBlocked: () => void
 }
 
 export class KaraokePeer {
@@ -27,17 +24,19 @@ export class KaraokePeer {
   private remoteAudioEl: HTMLAudioElement | null = null
   private remoteSource: MediaStreamAudioSourceNode | null = null
   private remoteGain: GainNode | null = null
+  private alignDelay: DelayNode | null = null
+  private analyser: AnalyserNode | null = null
+  private samples = new Float32Array(512)
+  private volume = 1
+  private signalQueue = Promise.resolve()
+  private recoveryTimer: ReturnType<typeof setTimeout> | null = null
+  private recoveries = 0
   private closed = false
   private options: KaraokePeerOptions
 
   constructor(options: KaraokePeerOptions) {
     this.options = options
-    this.pc = new RTCPeerConnection({ iceServers: ICE_SERVERS })
-
-    this.pc.onnegotiationneeded = () => {
-      if (this.options.polite || this.closed) return
-      void this.makeOffer()
-    }
+    this.pc = new RTCPeerConnection({ iceServers: options.iceServers, iceTransportPolicy: 'all' })
 
     this.pc.onicecandidate = (ev) => {
       if (ev.candidate && !this.closed) {
@@ -46,19 +45,51 @@ export class KaraokePeer {
     }
 
     this.pc.ontrack = (ev) => {
-      const stream = ev.streams[0]
-      if (stream) this.attachRemote(stream)
+      if (this.closed || options.direction === 'sendonly' || ev.track.kind !== 'audio') return
+      const receiver = ev.receiver as RTCRtpReceiver & { jitterBufferTarget?: number }
+      try { if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 20 } catch {}
+      this.attachRemote(ev.streams[0] || new MediaStream([ev.track]))
     }
 
     this.pc.onconnectionstatechange = () => {
-      this.options.onState?.(this.pc.connectionState)
+      if (this.closed) return
+      const state = this.pc.connectionState
+      this.options.onState?.(state)
+      if (state === 'connected') {
+        if (this.recoveryTimer) clearTimeout(this.recoveryTimer)
+        this.recoveryTimer = null
+        this.recoveries = 0
+      } else if (state === 'failed' || state === 'disconnected') this.scheduleRecovery(2000)
     }
   }
 
   addLocalStream(stream: MediaStream): void {
     for (const track of stream.getAudioTracks()) {
-      this.pc.addTrack(track, stream)
+      const sender = this.options.direction === 'sendonly'
+        ? this.pc.addTransceiver(track, { direction: 'sendonly', streams: [stream] }).sender
+        : this.pc.addTrack(track, stream)
+      const params = sender.getParameters()
+      if (params.encodings?.length) {
+        params.encodings[0]!.maxBitrate = 128000
+        void sender.setParameters(params).catch(() => {})
+      }
     }
+    this.scheduleRecovery(12000)
+  }
+
+  private scheduleRecovery(delay: number) {
+    if (this.closed || this.recoveryTimer) return
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = null
+      if (this.closed || this.pc.connectionState === 'connected') return
+      if (this.recoveries++ >= 2) {
+        this.options.onState?.('failed')
+        return
+      }
+      if (this.options.polite) this.options.onSignal({ type: 'restart' })
+      else void this.makeOffer(true)
+      this.scheduleRecovery(10000)
+    }, delay)
   }
 
   /** 主动方在本地轨道加完后调用 */
@@ -67,27 +98,40 @@ export class KaraokePeer {
     await this.makeOffer()
   }
 
-  private async makeOffer(): Promise<void> {
-    if (this.closed || this.makingOffer || this.pc.signalingState !== 'stable') return
+  private async makeOffer(restart = false): Promise<void> {
+    if (this.closed || this.makingOffer) return
     try {
       this.makingOffer = true
-      const offer = await this.pc.createOffer()
+      if (restart && this.pc.signalingState === 'have-local-offer') {
+        await this.pc.setLocalDescription({ type: 'rollback' })
+      }
+      if (this.pc.signalingState !== 'stable') return
+      const offer = await this.pc.createOffer({ iceRestart: restart })
       if (this.pc.signalingState !== 'stable') return
       await this.pc.setLocalDescription(offer)
-      if (this.pc.localDescription) {
+      if (!this.closed && this.pc.localDescription) {
         this.options.onSignal({ type: 'offer', sdp: this.pc.localDescription.sdp })
       }
-    } catch (e) {
-      // 连接失败由 UI 状态提示
+    } catch {
+      if (!this.closed) this.options.onState?.('failed')
     } finally {
       this.makingOffer = false
     }
   }
 
-  async handleSignal(payload: any): Promise<void> {
+  handleSignal(payload: any): Promise<void> {
+    this.signalQueue = this.signalQueue.then(() => this.applySignal(payload))
+    return this.signalQueue
+  }
+
+  private async applySignal(payload: any): Promise<void> {
     if (this.closed || !payload || !payload.type) return
 
     try {
+      if (payload.type === 'restart' && !this.options.polite) {
+        await this.makeOffer(true)
+        return
+      }
       if (payload.type === 'offer') {
         const collision = this.makingOffer || this.pc.signalingState !== 'stable'
         this.ignoreOffer = !this.options.polite && collision
@@ -101,7 +145,7 @@ export class KaraokePeer {
 
         const answer = await this.pc.createAnswer()
         await this.pc.setLocalDescription(answer)
-        if (this.pc.localDescription) {
+        if (!this.closed && this.pc.localDescription) {
           this.options.onSignal({ type: 'answer', sdp: this.pc.localDescription.sdp })
         }
         return
@@ -118,11 +162,11 @@ export class KaraokePeer {
         if (this.pc.remoteDescription) {
           await this.pc.addIceCandidate(payload.candidate)
         } else {
-          this.pendingCandidates.push(payload.candidate)
+          if (this.pendingCandidates.length < 128) this.pendingCandidates.push(payload.candidate)
         }
       }
-    } catch (e) {
-      // 收到过期 candidate 等情况忽略即可
+    } catch {
+      if (!this.closed && payload.type !== 'candidate') this.options.onState?.('failed')
     }
   }
 
@@ -136,8 +180,6 @@ export class KaraokePeer {
   }
 
   private attachRemote(stream: MediaStream): void {
-    this.options.onRemoteStream?.(stream)
-
     if (!this.remoteAudioEl) {
       const el = document.createElement('audio')
       el.autoplay = true
@@ -147,32 +189,84 @@ export class KaraokePeer {
       this.remoteAudioEl = el
     }
 
+    this.remoteAudioEl.muted = true
     this.remoteAudioEl.srcObject = stream
-    this.remoteAudioEl.play().catch(() => {})
 
     try {
       this.remoteSource?.disconnect()
       this.remoteSource = this.options.ctx.createMediaStreamSource(stream)
       if (!this.remoteGain) {
         this.remoteGain = this.options.ctx.createGain()
-        this.remoteGain.gain.value = 1
-        this.remoteGain.connect(this.options.ctx.destination)
+        this.remoteGain.gain.value = this.volume
+        if (this.options.direction === 'recvonly') {
+          this.alignDelay = this.options.ctx.createDelay(0.5)
+          this.remoteGain.connect(this.alignDelay)
+          this.alignDelay.connect(this.options.output)
+        } else this.remoteGain.connect(this.options.output)
       }
-      this.remoteSource.connect(this.remoteGain)
-      // Web Audio 为实际出声路径，元素静音（iOS 上保留元素以拿到远端音频）
-      this.remoteAudioEl.muted = true
-    } catch (e) {
-      // Web Audio 不可用时退回 audio 元素播放
-      this.remoteAudioEl.muted = false
+      if (!this.analyser) {
+        this.analyser = this.options.ctx.createAnalyser()
+        this.analyser.fftSize = this.samples.length
+        this.analyser.connect(this.remoteGain)
+      }
+      this.remoteSource.connect(this.analyser)
+    } catch {
+      this.remoteGain?.disconnect()
+      this.alignDelay?.disconnect()
+      this.alignDelay = null
+      this.remoteGain = null
+      this.setRemoteVolume(this.volume)
+    }
+    void this.resume()
+  }
+
+  async resume() {
+    if (this.closed || !this.remoteAudioEl) return
+    try { await this.remoteAudioEl.play() } catch {
+      if (!this.closed) this.options.onPlaybackBlocked()
     }
   }
 
+  getLevel() {
+    if (!this.analyser || this.closed) return 0
+    this.analyser.getFloatTimeDomainData(this.samples)
+    let power = 0
+    for (const sample of this.samples) power += sample * sample
+    return Math.sqrt(power / this.samples.length)
+  }
+
+  async estimateVocalLagMs(): Promise<number | null> {
+    if (this.closed || this.pc.connectionState !== 'connected') return null
+    const report = await this.pc.getStats()
+    let roundTrip = 0
+    let jitterBuffer = 0
+    let packetDuration = 0
+    report.forEach(stat => {
+      if (stat.type === 'transport' && stat.selectedCandidatePairId) {
+        roundTrip = report.get(stat.selectedCandidatePairId)?.currentRoundTripTime || 0
+      }
+      if (stat.type === 'inbound-rtp' && stat.kind === 'audio') {
+        if (stat.jitterBufferEmittedCount > 0) jitterBuffer = stat.jitterBufferDelay / stat.jitterBufferEmittedCount
+        if (stat.packetsReceived > 0) packetDuration = stat.totalSamplesDuration / stat.packetsReceived
+      }
+    })
+    if (!Number.isFinite(jitterBuffer) || jitterBuffer <= 0) return null
+    const packet = Number.isFinite(packetDuration) ? Math.min(0.06, packetDuration) : 0
+    return 1000 * (roundTrip / 2 + jitterBuffer + packet / 2) + 6
+  }
+
+  setAlignmentDelay(ms: number) {
+    this.alignDelay?.delayTime.setTargetAtTime(Math.min(0.45, Math.max(0, ms / 1000)), this.options.ctx.currentTime, 0.25)
+  }
+
   setRemoteVolume(v: number): void {
-    const safe = Math.max(0, Math.min(2, v))
+    const safe = Math.max(0, Math.min(3, v))
+    this.volume = safe
     if (this.remoteGain && this.options.ctx) {
       this.remoteGain.gain.setTargetAtTime(safe, this.options.ctx.currentTime, 0.02)
     }
     if (this.remoteAudioEl && !this.remoteGain) {
+      this.remoteAudioEl.muted = safe === 0
       try {
         this.remoteAudioEl.volume = Math.min(1, safe)
       } catch (e) {}
@@ -182,11 +276,18 @@ export class KaraokePeer {
   close(): void {
     if (this.closed) return
     this.closed = true
+    if (this.recoveryTimer) clearTimeout(this.recoveryTimer)
+    this.recoveryTimer = null
+    this.pendingCandidates = []
 
     try {
       this.remoteSource?.disconnect()
     } catch (e) {}
     this.remoteSource = null
+    this.alignDelay?.disconnect()
+    this.alignDelay = null
+    this.analyser?.disconnect()
+    this.analyser = null
 
     try {
       this.remoteGain?.disconnect()

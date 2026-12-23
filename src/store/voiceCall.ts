@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
 import { useWebSocketStore } from '@/store/websocket'
 import { useCallScreenShare } from '@/composables/useCallScreenShare'
+import { connectSidetone, type SidetoneTone } from '@/audio/vocalMonitor'
 import { CallIceTrace, describeCallIce, loadCallIceServers } from '@/utils/callIce'
 import { collectMicDiagnostic, reportMicDiagnostic } from '@/utils/micDiagnostics'
 import { createLiveMediaPlayback, supportsLosslessMediaPlayback } from '@/utils/liveMediaPlayback'
@@ -27,7 +28,8 @@ import {
 export type CallState = 'idle' | 'calling' | 'ringing' | 'connecting' | 'recovering' | 'active'
 export type CaptureProcessingKey = 'noiseSuppression' | 'echoCancellation' | 'autoGainControl'
 export type CaptureProcessingMode = 'default' | 'on' | 'off'
-export type SidetoneTone = 'natural' | 'warm'
+export type { SidetoneTone }
+type SidetoneGraph = ReturnType<typeof connectSidetone>
 export interface CallAudioInputDevice {
   deviceId: string
   label: string
@@ -135,7 +137,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   const sidetone = ref(false)
   /** 耳返音量（0~1，默认 0.35，避免首次打开时突然大声） */
   const sidetoneVolume = ref(0.35)
-  const sidetoneTone = ref<SidetoneTone>('natural')
+  const sidetoneTone = ref<SidetoneTone>('studio')
+  const sidetoneSpace = ref(0.35)
   /** 当前使用的输出设备名（用于 UI 提示） */
   const outputLabel = ref<string>('')
   /** 当前使用的麦克风设备名 */
@@ -253,14 +256,10 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let lastResumeTry = 0
   let micSessionBoosted = false
   let audioStatsTimer: ReturnType<typeof setTimeout> | null = null
-  /** 原声耳返直接输出；温暖音色仅添加本地滤波，不经过通话编码和网络。 */
-  let sidetoneSource: MediaStreamAudioSourceNode | null = null
-  let sidetoneGain: GainNode | null = null
-  let sidetoneEffects: AudioNode[] = []
-  let sidetoneClipCurve: Float32Array<ArrayBuffer> | null = null
+  let sidetoneGraph: SidetoneGraph | null = null
   let sidetoneRequest = 0
   let sidetoneFadeTimer: ReturnType<typeof setTimeout> | null = null
-  let sidetoneFadingNodes: AudioNode[] = []
+  let fadingSidetone: SidetoneGraph | null = null
   let ringTimeoutTimer: ReturnType<typeof setTimeout> | null = null
   let connectWatchdog: ReturnType<typeof setTimeout> | null = null
   let resumeAttemptedFor = ''
@@ -423,7 +422,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     speakerMuted.value = false
     sidetone.value = false
     sidetoneVolume.value = 0.35
-    sidetoneTone.value = 'natural'
+    sidetoneTone.value = 'studio'
+    sidetoneSpace.value = 0.35
     voiceEnhancement.value = true
     useMediaPlayback = supportsMediaPlayback
     captureModes.value = defaultCaptureModes()
@@ -615,6 +615,14 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     const deviceId = String(track.getSettings?.().deviceId || '')
     const known = inputDevices.value.find((device) => device.deviceId === deviceId)
     return known?.label || track.label || '默认麦克风'
+  }
+
+  function localMicSource(context: AudioContext, stream: MediaStream) {
+    if (localLevelSource?.context !== context || localLevelSource.mediaStream !== stream) {
+      resetLocalMeterSource()
+      localLevelSource = context.createMediaStreamSource(stream)
+    }
+    return localLevelSource
   }
 
   function resetLocalMeterSource() {
@@ -1352,20 +1360,14 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       cancelAnimationFrame(levelRaf)
       levelRaf = 0
     }
+    resetLocalMeterSource()
     try {
-      localLevelSource?.disconnect()
-      localLevelAnalyser?.disconnect()
-      localLevelSink?.disconnect()
       remoteLevelAnalyser?.disconnect()
       remoteLevelSink?.disconnect()
     } catch (e) {}
-    localLevelSource = null
-    localLevelAnalyser = null
-    localLevelSink = null
     remoteLevelAnalyser = null
     remoteLevelSink = null
     levelData = null
-    localLevel.value = 0
     remoteLevel.value = 0
   }
 
@@ -1381,13 +1383,13 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       if (!audioCtx || audioCtx.state !== 'running') return
       if (!muted.value && !localLevelAnalyser && localStream) {
         try {
-          localLevelSource = audioCtx.createMediaStreamSource(localStream)
+          const source = localMicSource(audioCtx, localStream)
           localLevelAnalyser = audioCtx.createAnalyser()
           localLevelAnalyser.fftSize = 512
           localLevelAnalyser.smoothingTimeConstant = 0.5
           localLevelSink = audioCtx.createGain()
           localLevelSink.gain.value = 0
-          localLevelSource.connect(localLevelAnalyser)
+          source.connect(localLevelAnalyser)
           localLevelAnalyser.connect(localLevelSink)
           localLevelSink.connect(audioCtx.destination)
         } catch (e) {}
@@ -1439,7 +1441,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         `localTrack: ${track.label || 'unknown'} state=${track.readyState} enabled=${track.enabled} muted=${track.muted}`
       )
       lines.push(
-        `settings: ec=${s.echoCancellation} ns=${s.noiseSuppression} agc=${s.autoGainControl} sr=${s.sampleRate} ch=${s.channelCount}`
+        `settings: ec=${s.echoCancellation} ns=${s.noiseSuppression} agc=${s.autoGainControl} sr=${s.sampleRate} ch=${s.channelCount} captureLatency=${s.latency ?? 'n/a'} monitor=${sidetoneGraph ? sidetoneTone.value : 'off'}`
       )
     } else {
       lines.push('localTrack: none')
@@ -1522,41 +1524,41 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     if (enabled && remoteStream && !remoteGain) setRemoteGain(remoteGainValue.value)
   }
 
-  /** 选中「最好的」输出设备：优先耳机类设备，其次系统默认 */
+  function headsetOutput(devices: MediaDeviceInfo[]) {
+    return devices.find(device => device.kind === 'audiooutput' && device.deviceId !== 'default'
+      && /headphone|headset|earphone|airpods|earbuds|耳机|耳麦/i.test(device.label || ''))
+  }
+
   async function applyBestOutput(devices: MediaDeviceInfo[]) {
-    if (!remoteAudioEl || typeof (remoteAudioEl as any).setSinkId !== 'function') {
+    if (!remoteAudioEl || typeof remoteAudioEl.setSinkId !== 'function') {
       outputLabel.value = '系统默认输出（该浏览器不支持切换）'
       return
     }
     try {
-      const outputs = devices.filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default')
-
-      if (outputs.length === 0) {
+      if (!devices.some(device => device.kind === 'audiooutput' && device.deviceId !== 'default')) {
         outputLabel.value = '系统默认输出'
         return
       }
-
-      // 找耳机：label 里含耳机/耳麦/headphone/headset/earphone/airpods 等
-      const headsetRe = /headphone|headset|earphone|airpods|earbuds|耳机|耳麦/i
-      const headset = outputs.find((d) => headsetRe.test(d.label || ''))
-
+      const headset = headsetOutput(devices)
       if (headset) {
         if (remoteAudioEl.sinkId !== headset.deviceId) await remoteAudioEl.setSinkId(headset.deviceId)
         outputLabel.value = headset.label || '耳机'
         return
       }
-
-      // 没有耳机：走系统默认（手机上是听筒/扬声器由系统决定）
       if (remoteAudioEl.sinkId && remoteAudioEl.sinkId !== 'default') await remoteAudioEl.setSinkId('default')
       outputLabel.value = '扬声器'
-    } catch (e) {
+    } catch {
       outputLabel.value = '系统默认输出'
     }
   }
 
   async function handleDeviceChange() {
+    const generation = callGeneration
+    const previousHeadset = headsetOutput(audioDeviceInventory)
     const previouslySelected = selectedInputDeviceId.value
     const devices = await refreshAudioDevices()
+    if (generation !== callGeneration) return
+    if (sidetone.value && previousHeadset && !headsetOutput(devices)) stopSidetone(false)
     if (isActive.value || state.value === 'connecting') void applyBestOutput(devices)
     if (muted.value) {
       inputChangeWhileMuted = true
@@ -2057,20 +2059,21 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
    */
   function clearSidetoneFade() {
     if (sidetoneFadeTimer) { clearTimeout(sidetoneFadeTimer); sidetoneFadeTimer = null }
-    for (const node of sidetoneFadingNodes) { try { node.disconnect() } catch {} }
-    sidetoneFadingNodes = []
+    fadingSidetone?.disconnect()
+    fadingSidetone = null
   }
 
   function releaseSidetoneGraph(fade: boolean) {
     clearSidetoneFade()
-    sidetoneFadingNodes = [sidetoneSource, sidetoneGain, ...sidetoneEffects].filter((node): node is NonNullable<typeof node> => !!node)
-    if (fade && sidetoneGain && audioCtx?.state === 'running') {
-      sidetoneGain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.01)
-      sidetoneFadeTimer = setTimeout(clearSidetoneFade, 60)
-    } else clearSidetoneFade()
-    sidetoneSource = null
-    sidetoneGain = null
-    sidetoneEffects = []
+    const previous = sidetoneGraph
+    sidetoneGraph = null
+    if (!previous) return
+    const ctx = previous.volume.context
+    if (fade && ctx.state === 'running') {
+      previous.volume.gain.setTargetAtTime(0, ctx.currentTime, 0.004)
+      fadingSidetone = previous
+      sidetoneFadeTimer = setTimeout(clearSidetoneFade, 35)
+    } else previous.disconnect()
   }
 
   async function startSidetoneGraph() {
@@ -2080,71 +2083,24 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     const ctx = await ensureAudioContext()
     if (request !== sidetoneRequest || localStream !== stream || !sidetone.value || muted.value) return
     if (!ctx || ctx.state !== 'running' || !stream) {
+      releaseSidetoneGraph(false)
       sidetone.value = false
       processingError.value = '耳返暂不可用，请重新点按开启'
       return
     }
-    const nodes: AudioNode[] = []
     try {
-      const source = ctx.createMediaStreamSource(stream)
-      nodes.push(source)
-      const gain = ctx.createGain()
-      nodes.push(gain)
-      gain.gain.setValueAtTime(0, ctx.currentTime)
-      const effects: AudioNode[] = []
-      if (sidetoneTone.value === 'warm') {
-        const highpass = ctx.createBiquadFilter()
-        nodes.push(highpass)
-        highpass.type = 'highpass'
-        highpass.frequency.value = 50
-        highpass.Q.value = Math.SQRT1_2
-        const warmth = ctx.createBiquadFilter()
-        nodes.push(warmth)
-        warmth.type = 'lowshelf'
-        warmth.frequency.value = 180
-        warmth.gain.value = 1.5
-        const softness = ctx.createBiquadFilter()
-        nodes.push(softness)
-        softness.type = 'highshelf'
-        softness.frequency.value = 6500
-        softness.gain.value = -0.75
-        // 逐采样软限幅，只作用于接近满幅的峰值；无前瞻延迟、无过采样缓冲。
-        const clip = ctx.createWaveShaper()
-        nodes.push(clip)
-        if (!sidetoneClipCurve) {
-          sidetoneClipCurve = new Float32Array(4097)
-          for (let i = 0; i < sidetoneClipCurve.length; i++) {
-            const x = i * 2 / (sidetoneClipCurve.length - 1) - 1
-            const amplitude = Math.abs(x)
-            sidetoneClipCurve[i] = amplitude <= 0.85 ? x : Math.sign(x) * (0.85 + 0.13 * Math.tanh((amplitude - 0.85) / 0.13))
-          }
-        }
-        clip.curve = sidetoneClipCurve
-        clip.oversample = 'none'
-        source.connect(highpass)
-        highpass.connect(warmth)
-        warmth.connect(softness)
-        softness.connect(gain)
-        gain.connect(clip)
-        clip.connect(ctx.destination)
-        effects.push(highpass, warmth, softness, clip)
-      } else {
-        // 最短原声路径：保留声音动态，没有压缩器前瞻或额外分帧。
-        source.connect(gain)
-        gain.connect(ctx.destination)
-      }
+      const source = localMicSource(ctx, stream)
+      const next = connectSidetone(source, sidetoneTone.value, sidetoneSpace.value)
       releaseSidetoneGraph(true)
-      sidetoneSource = source
-      sidetoneGain = gain
-      sidetoneEffects = effects
-      gain.gain.setTargetAtTime(sidetoneVolume.value, ctx.currentTime, 0.01)
+      sidetoneGraph = next
+      next.volume.gain.setTargetAtTime(sidetoneVolume.value, ctx.currentTime, 0.004)
     } catch {
-      for (const node of nodes) { try { node.disconnect() } catch {} }
-      if (sidetoneSource) {
+      if (sidetoneGraph) {
+        sidetoneTone.value = sidetoneGraph.tone
         processingError.value = '未能切换耳返音色，已保留原耳返'
-      } else if (sidetoneTone.value === 'warm') {
+      } else if (sidetoneTone.value !== 'natural') {
         sidetoneTone.value = 'natural'
-        processingError.value = '设备暂不支持温暖音色，已回退原声耳返'
+        processingError.value = '当前设备不支持此音色，已切换到原声耳返'
         await startSidetoneGraph()
       } else {
         sidetone.value = false
@@ -2153,33 +2109,36 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
+  function stopSidetone(fade: boolean) {
+    sidetone.value = false
+    sidetoneRequest++
+    releaseSidetoneGraph(fade)
+  }
+
   async function toggleSidetone() {
-    sidetone.value = !sidetone.value
-    if (sidetone.value) await startSidetoneGraph()
-    else {
-      sidetoneRequest++
-      releaseSidetoneGraph(true)
-    }
+    if (sidetone.value) return stopSidetone(true)
+    processingError.value = ''
+    sidetone.value = true
+    await startSidetoneGraph()
   }
 
   async function setSidetoneTone(tone: SidetoneTone) {
-    if (tone !== 'natural' && tone !== 'warm') return
-    const previous = sidetoneTone.value
+    if (tone === sidetoneTone.value || !['natural', 'warm', 'studio'].includes(tone)) return
     sidetoneTone.value = tone
-    if (sidetone.value) {
-      const oldSource = sidetoneSource
-      await startSidetoneGraph()
-      if (oldSource && sidetoneSource === oldSource && sidetoneTone.value === tone) sidetoneTone.value = previous
-    }
+    if (sidetone.value && !muted.value) await startSidetoneGraph()
   }
 
-  /** 设置耳返音量（0 ~ 1） */
-  function setSidetoneVolume(v: number) {
-    const safe = Math.max(0, Math.min(1, v))
-    sidetoneVolume.value = safe
-    if (sidetoneGain && audioCtx) {
-      sidetoneGain.gain.setTargetAtTime(safe, audioCtx.currentTime, 0.02)
-    }
+  function setSidetoneSpace(value: number) {
+    if (!Number.isFinite(value)) return
+    sidetoneSpace.value = Math.max(0, Math.min(1, value))
+    sidetoneGraph?.setSpace(sidetoneSpace.value)
+  }
+
+  function setSidetoneVolume(value: number) {
+    if (!Number.isFinite(value)) return
+    sidetoneVolume.value = Math.max(0, Math.min(1, value))
+    const volume = sidetoneGraph?.volume
+    if (volume) volume.gain.setTargetAtTime(sidetoneVolume.value, volume.context.currentTime, 0.01)
   }
 
   /** 标记通话为 active（供 UI 兜底调用） */
@@ -2515,13 +2474,6 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
-  // ==================== 供 K 歌复用的接口 ====================
-
-  /** 供 K 歌复用已有的 AudioContext（Safari 每页最多约 4 个） */
-  async function ensureAudioContextForKaraoke(): Promise<AudioContext | null> {
-    return ensureAudioContext()
-  }
-
   // ==================== 返回 ====================
   return {
     // 状态
@@ -2535,6 +2487,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     sidetone,
     sidetoneVolume,
     sidetoneTone,
+    sidetoneSpace,
     remoteGainValue,
     voiceEnhancement,
     captureModes,
@@ -2588,6 +2541,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     toggleSidetone,
     setSidetoneVolume,
     setSidetoneTone,
+    setSidetoneSpace,
     setRemoteGain,
     setVoiceEnhancement,
     canAdjustCapture,
@@ -2595,7 +2549,6 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     setInputDevice,
     refreshAudioDevices,
     resumeRemotePlayback,
-    ensureAudioContextForKaraoke,
     reset,
     markActive,
     clearError,

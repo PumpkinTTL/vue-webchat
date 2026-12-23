@@ -27,12 +27,9 @@ declare module 'vue' {
     KaraokeLyrics: typeof import('./src/components/karaoke/KaraokeLyrics.vue')['default']
     KaraokeRoom: typeof import('./src/components/karaoke/KaraokeRoom.vue')['default']
     ListenPill: typeof import('./src/components/index/ListenPill.vue')['default']
-    OnlineSongImport: typeof import('./src/components/karaoke/OnlineSongImport.vue')['default']
     ProfileEditModal: typeof import('./src/components/common/ProfileEditModal.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
-    SongPicker: typeof import('./src/components/karaoke/SongPicker.vue')['default']
-    SongUpload: typeof import('./src/components/karaoke/SongUpload.vue')['default']
     Tabbar: typeof import('./src/components/common/Tabbar.vue')['default']
     UploadProgress: typeof import('./src/components/common/UploadProgress.vue')['default']
   }
