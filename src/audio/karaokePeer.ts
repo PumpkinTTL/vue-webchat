@@ -5,6 +5,114 @@
  * 采用 Perfect Negotiation 的确定性角色：麦位用户 ID 较小的一侧负责发 offer。
  */
 
+import { MixDelay, VocalMeter, LEVEL_BIN_MS as BIN_MS } from './karaokeEngine'
+
+// 每 40ms 只保留一个量化电平，按歌曲时间对照两端，测到解码和播放队列造成的延迟。
+// 只保存最近 8 秒。纯音、静音或周期性强的声音不用于校时。
+const HISTORY = 200
+const MAX_OFFSET = 2500
+type LevelSample = [number, number, number] // 房间时间、歌手实际听到的歌曲位置、dB
+
+function db(level: number) {
+  return Math.max(-65, Math.min(0, Math.round(20 * Math.log10(level || 0.00001))))
+}
+
+class VocalTimeline {
+  private epoch = 0
+  private sent = new Map<number, number>()
+  private received = new Map<number, number>()
+  private packet: LevelSample[] = []
+  private latest = -Infinity
+  private songOffset = 0
+  private matches: number[] = []
+  private measured: number | undefined
+  private matchedAt = 0
+
+  reset(epoch: number) {
+    if (this.epoch === epoch) return
+    this.epoch = epoch
+    this.sent.clear()
+    this.received.clear()
+    this.packet = []
+    this.latest = -Infinity
+    this.matches = []
+    this.measured = undefined
+    this.songOffset = 0
+  }
+
+  sample(epoch: number, now: number, position: number, outgoing: number | null, incoming: number | null) {
+    this.reset(epoch)
+    const bin = Math.round(now / BIN_MS)
+    if (incoming !== null) {
+      this.received.set(bin, db(incoming))
+      for (const key of this.received.keys()) if (key < bin - HISTORY) this.received.delete(key)
+    }
+    if (outgoing === null) { this.packet.length = 0; return }
+    this.packet.push([Math.round(now), Math.round(position), db(outgoing)])
+    if (this.packet.length < 10) return
+    const packet = JSON.stringify([epoch, this.packet])
+    this.packet = []
+    return packet
+  }
+
+  ingest(raw: unknown) {
+    if (!this.epoch || typeof raw !== 'string' || raw.length > 1024) return
+    let data
+    try { data = JSON.parse(raw) } catch { return }
+    if (!Array.isArray(data) || data[0] !== this.epoch || !Array.isArray(data[1]) || data[1].length !== 10) return
+    for (const item of data[1]) {
+      if (!Array.isArray(item) || item.length !== 3 || !item.every(Number.isFinite)) continue
+      const [time, position, level] = item
+      if (time <= this.latest || time < 0 || time > 3600000 || Math.abs(time - position) > 3000 || level < -65 || level > 0) continue
+      this.latest = time
+      this.songOffset = time - position
+      this.sent.set(Math.round(position / BIN_MS), level)
+    }
+    for (const key of this.sent.keys()) if (key < this.latest / BIN_MS - HISTORY) this.sent.delete(key)
+  }
+
+  get lastSample() { return this.latest }
+
+  estimate(now: number, network: number | null): number | null {
+    if (Math.abs(now - this.latest) > 3200) return this.measured !== undefined && now - this.matchedAt < 8000 ? this.measured : network
+    const end = Math.round(now / BIN_MS)
+    const scores: { shift: number; score: number }[] = []
+    // 逐个试算人声相对歌曲的位置。归一化相关系数不依赖两端音量大小。
+    for (let shift = -62; shift <= 62; shift++) {
+      let x = 0, y = 0, xx = 0, yy = 0, xy = 0, n = 0
+      for (let k = end; k > end - 95; k--) {
+        const a = this.sent.get(k - shift)
+        const b = this.received.get(k)
+        if (a === undefined || b === undefined) continue
+        x += a
+        y += b
+        xx += a * a
+        yy += b * b
+        xy += a * b
+        n++
+      }
+      if (n < 35) continue
+      const vx = xx - x * x / n
+      const vy = yy - y * y / n
+      if (Math.min(vx, vy) < n * 16) continue
+      scores.push({ shift, score: (xy - x * y / n) / Math.sqrt(vx * vy) })
+    }
+    scores.sort((a, b) => b.score - a.score)
+    const best = scores[0]
+    if (best && best.score > 0.75 && !scores.some(s => Math.abs(s.shift - best.shift) > 2 && s.score > best.score - 0.12)) {
+      const ms = best.shift * BIN_MS
+      this.matches.push(ms)
+      if (this.matches.length > 3) this.matches.shift()
+      if (this.matches.length >= 2 && Math.max(...this.matches) - Math.min(...this.matches) <= 80) {
+        this.measured = [...this.matches].sort((a, b) => a - b)[1]
+        this.matchedAt = now
+      }
+    } else this.matches = []
+    if (this.measured !== undefined && now - this.matchedAt < 8000) return this.measured
+    return Math.max(-MAX_OFFSET, Math.min(MAX_OFFSET, this.songOffset + (network ?? 70)))
+  }
+}
+
 export interface KaraokePeerOptions {
   ctx: AudioContext
   iceServers: RTCIceServer[]
@@ -24,9 +132,15 @@ export class KaraokePeer {
   private remoteAudioEl: HTMLAudioElement | null = null
   private remoteSource: MediaStreamAudioSourceNode | null = null
   private remoteGain: GainNode | null = null
-  private alignDelay: DelayNode | null = null
-  private analyser: AnalyserNode | null = null
-  private samples = new Float32Array(512)
+  private alignDelay: MixDelay | null = null
+  private syncChannel: RTCDataChannel | null = null
+  private timing = new VocalTimeline()
+  private remoteClock?: { epoch: number; at: number; position: number; received: number }
+  private clockCapable = false
+  private lastClockSent = -Infinity
+  private lastClockEpoch = 0
+  private jitterSample?: { count: number; delay: number }
+  private meter: VocalMeter | null = null
   private volume = 1
   private signalQueue = Promise.resolve()
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null
@@ -38,6 +152,7 @@ export class KaraokePeer {
     this.options = options
     this.pc = new RTCPeerConnection({ iceServers: options.iceServers, iceTransportPolicy: 'all' })
 
+    this.pc.ondatachannel = event => this.bindTiming(event.channel)
     this.pc.onicecandidate = (ev) => {
       if (ev.candidate && !this.closed) {
         this.options.onSignal({ type: 'candidate', candidate: ev.candidate.toJSON() })
@@ -48,7 +163,7 @@ export class KaraokePeer {
       if (this.closed || options.direction === 'sendonly' || ev.track.kind !== 'audio') return
       const receiver = ev.receiver as RTCRtpReceiver & { jitterBufferTarget?: number }
       try { if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 20 } catch {}
-      this.attachRemote(ev.streams[0] || new MediaStream([ev.track]))
+      this.attachRemote(new MediaStream([ev.track]))
     }
 
     this.pc.onconnectionstatechange = () => {
@@ -95,7 +210,96 @@ export class KaraokePeer {
   /** 主动方在本地轨道加完后调用 */
   async start(): Promise<void> {
     if (this.options.polite) return
+    try {
+      this.bindTiming(this.pc.createDataChannel('song-clock', { ordered: false, maxRetransmits: 0 }))
+    } catch { /* 不支持数据通道时沿用 RTP 统计 */ }
     await this.makeOffer()
+  }
+
+  private bindTiming(channel: RTCDataChannel) {
+    if (this.closed || this.syncChannel || channel.label !== 'song-clock') {
+      channel.close()
+      return
+    }
+    this.syncChannel = channel
+    if (this.options.direction !== 'recvonly') {
+      channel.onopen = () => this.sendClockHello()
+      if (channel.readyState === 'open') this.sendClockHello()
+    }
+    if (this.options.direction !== 'sendonly') channel.onmessage = event => {
+      if (event.data === 'clock-v2') {
+        this.clockCapable = true
+        return
+      }
+      if (typeof event.data === 'string' && event.data.startsWith('p:')) {
+        if (event.data.length > 90) return
+        const [epoch, at, position] = event.data.slice(2).split(',').map(Number)
+        if (!epoch || !Number.isSafeInteger(epoch) || !Number.isFinite(at) || !Number.isFinite(position)
+          || position < 0 || position > 3600000 || Math.abs(at - position) > 4000) return
+        const old = this.remoteClock
+        if (old && (old.epoch > epoch || (old.epoch === epoch && old.at >= at))) return
+        this.clockCapable = true
+        this.remoteClock = { epoch, at, position, received: performance.now() }
+        return
+      }
+      this.timing.ingest(event.data)
+    }
+  }
+
+  private sendClockHello() {
+    try { this.syncChannel?.send('clock-v2') } catch { /* 后续进度包也可识别版本 */ }
+  }
+
+  get hasPlaybackClock() {
+    return this.clockCapable && this.syncChannel?.readyState === 'open'
+  }
+
+  playbackClock(epoch: number, now: number) {
+    const clock = this.remoteClock
+    if (!clock || clock.epoch !== epoch || performance.now() - clock.received > 1300
+      || Math.abs(now - clock.at) > 2500) return null
+    return clock
+  }
+
+  sendPlaybackClock(epoch: number, now: number, position: number) {
+    const channel = this.syncChannel
+    if (!channel || channel.readyState !== 'open' || channel.bufferedAmount > 2048) return
+    if (epoch === this.lastClockEpoch && now - this.lastClockSent < (now < 800 ? 40 : 220)) return
+    this.lastClockEpoch = epoch
+    this.lastClockSent = now
+    try { channel.send('p:' + [epoch, Math.round(now), Math.round(position)].join(',')) } catch { /* 下一次更新重试 */ }
+  }
+
+  private sampledUntil = -1
+  private sampledEpoch = 0
+  sampleTiming(epoch: number, now: number, position: number, meter: VocalMeter | null) {
+    const channel = this.syncChannel
+    if (channel?.readyState !== 'open') return
+    if (this.sampledEpoch !== epoch) {
+      this.sampledUntil = -1
+      this.sampledEpoch = epoch
+      this.timing.reset(epoch)
+    }
+    const incoming = this.meter?.read()
+    const end = Math.floor(now / BIN_MS)
+    const bins = Math.min(7, Math.floor(16384 / this.options.ctx.sampleRate * 1000 / BIN_MS) - 1)
+    for (let bin = Math.max(this.sampledUntil + 1, end - bins + 1); bin <= end; bin++) {
+      const time = bin * BIN_MS
+      const age = now - time
+      const packet = this.timing.sample(epoch, time, position - age, meter?.level(age) ?? null, incoming?.level(age) ?? null)
+      if (packet && channel.bufferedAmount < 2048) {
+        try { channel.send(packet) } catch { /* 过期的时间样本不重发 */ }
+      }
+    }
+    this.sampledUntil = end
+  }
+
+  async estimateSongLag(epoch: number, now: number) {
+    const network = await this.estimateVocalLagMs().catch(() => null)
+    const clock = this.playbackClock(epoch, now)
+    const base = clock ? clock.at - clock.position + (network ?? 70) : network
+    if (this.sampledEpoch !== epoch || Math.abs(now - this.timing.lastSample) > 3200) return base
+    return this.timing.estimate(now, network)
   }
 
   private async makeOffer(restart = false): Promise<void> {
@@ -190,6 +394,7 @@ export class KaraokePeer {
     }
 
     this.remoteAudioEl.muted = true
+    this.remoteAudioEl.defaultMuted = true
     this.remoteAudioEl.srcObject = stream
 
     try {
@@ -198,18 +403,13 @@ export class KaraokePeer {
       if (!this.remoteGain) {
         this.remoteGain = this.options.ctx.createGain()
         this.remoteGain.gain.value = this.volume
-        if (this.options.direction === 'recvonly') {
-          this.alignDelay = this.options.ctx.createDelay(0.5)
-          this.remoteGain.connect(this.alignDelay)
-          this.alignDelay.connect(this.options.output)
-        } else this.remoteGain.connect(this.options.output)
+        this.remoteGain.connect(this.options.output)
       }
-      if (!this.analyser) {
-        this.analyser = this.options.ctx.createAnalyser()
-        this.analyser.fftSize = this.samples.length
-        this.analyser.connect(this.remoteGain)
+      if (!this.meter) {
+        this.meter = new VocalMeter(this.options.ctx)
       }
-      this.remoteSource.connect(this.analyser)
+      this.remoteSource.connect(this.meter.node)
+      this.remoteSource.connect(this.remoteGain)
     } catch {
       this.remoteGain?.disconnect()
       this.alignDelay?.disconnect()
@@ -228,11 +428,7 @@ export class KaraokePeer {
   }
 
   getLevel() {
-    if (!this.analyser || this.closed) return 0
-    this.analyser.getFloatTimeDomainData(this.samples)
-    let power = 0
-    for (const sample of this.samples) power += sample * sample
-    return Math.sqrt(power / this.samples.length)
+    return this.closed ? 0 : this.meter?.read().level() ?? 0
   }
 
   async estimateVocalLagMs(): Promise<number | null> {
@@ -246,7 +442,14 @@ export class KaraokePeer {
         roundTrip = report.get(stat.selectedCandidatePairId)?.currentRoundTripTime || 0
       }
       if (stat.type === 'inbound-rtp' && stat.kind === 'audio') {
-        if (stat.jitterBufferEmittedCount > 0) jitterBuffer = stat.jitterBufferDelay / stat.jitterBufferEmittedCount
+        const count = stat.jitterBufferEmittedCount
+        const delay = stat.jitterBufferDelay
+        if (count > 0 && Number.isFinite(delay)) {
+          const prev = this.jitterSample
+          jitterBuffer = prev && count > prev.count && delay >= prev.delay
+            ? (delay - prev.delay) / (count - prev.count) : delay / count
+          this.jitterSample = { count, delay }
+        }
         if (stat.packetsReceived > 0) packetDuration = stat.totalSamplesDuration / stat.packetsReceived
       }
     })
@@ -255,17 +458,42 @@ export class KaraokePeer {
     return 1000 * (roundTrip / 2 + jitterBuffer + packet / 2) + 6
   }
 
+  flushAlignment() {
+    this.alignDelay?.flush()
+  }
+
   setAlignmentDelay(ms: number) {
-    this.alignDelay?.delayTime.setTargetAtTime(Math.min(0.45, Math.max(0, ms / 1000)), this.options.ctx.currentTime, 0.25)
+    const gain = this.remoteGain
+    if (!gain || this.options.direction !== 'recvonly') return
+    if (ms < 45) {
+      if (this.alignDelay) {
+        this.alignDelay.disconnect()
+        this.alignDelay = null
+        gain.connect(this.options.output)
+      }
+      return
+    }
+    if (!this.alignDelay) {
+      gain.disconnect(this.options.output)
+      this.alignDelay = new MixDelay(this.options.ctx, gain, this.options.output)
+    }
+    this.alignDelay.set(ms)
   }
 
   setRemoteVolume(v: number): void {
     const safe = Math.max(0, Math.min(3, v))
     this.volume = safe
     if (this.remoteGain && this.options.ctx) {
-      this.remoteGain.gain.setTargetAtTime(safe, this.options.ctx.currentTime, 0.02)
+      const now = this.options.ctx.currentTime
+      const gain = this.remoteGain.gain
+      gain.cancelScheduledValues(now)
+      if (safe === 0) {
+        gain.setValueAtTime(0, now)
+        this.alignDelay?.flush()
+      } else gain.setTargetAtTime(safe, now, 0.02)
     }
     if (this.remoteAudioEl && !this.remoteGain) {
+      this.remoteAudioEl.defaultMuted = safe === 0
       this.remoteAudioEl.muted = safe === 0
       try {
         this.remoteAudioEl.volume = Math.min(1, safe)
@@ -276,6 +504,8 @@ export class KaraokePeer {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.syncChannel?.close()
+    this.syncChannel = null
     if (this.recoveryTimer) clearTimeout(this.recoveryTimer)
     this.recoveryTimer = null
     this.pendingCandidates = []
@@ -286,8 +516,8 @@ export class KaraokePeer {
     this.remoteSource = null
     this.alignDelay?.disconnect()
     this.alignDelay = null
-    this.analyser?.disconnect()
-    this.analyser = null
+    this.meter?.node.disconnect()
+    this.meter = null
 
     try {
       this.remoteGain?.disconnect()

@@ -790,7 +790,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
   // ==================== K 歌房：发送 ====================
 
   function karaokeRoomOpen(listen = true) {
-    return send({ type: 'karaoke_room_open', listen })
+    return send({ type: 'karaoke_room_open', listen, live_voice: true })
   }
   function karaokeRoomQuery() {
     return send({ type: 'karaoke_room_state' })
@@ -804,11 +804,11 @@ export const useWebSocketStore = defineStore('websocket', () => {
   function karaokeRoomSignal(toUserId: number, payload: any, listenerId?: number, targetId?: number) {
     return send({ type: 'karaoke_room_signal', to_user_id: toUserId, payload, listener_id: listenerId, target_connection_id: targetId })
   }
-  function karaokeRoomSong(songId: number) {
-    return send({ type: 'karaoke_room_song', song_id: songId })
+  function karaokeRoomSong(songId: number, skipIntro: boolean) {
+    return send({ type: 'karaoke_room_song', song_id: songId, skip_intro: skipIntro })
   }
-  function karaokeRoomReady(leadMs = 3000, offsetMs = 0, songId?: number) {
-    return send({ type: 'karaoke_room_ready', lead_ms: leadMs, offset_ms: offsetMs, song_id: songId })
+  function karaokeRoomReady(songId?: number) {
+    return send({ type: 'karaoke_room_ready', song_id: songId })
   }
   function karaokeRoomPause(positionMs: number) {
     return send({ type: 'karaoke_room_pause', position_ms: positionMs })
@@ -816,8 +816,8 @@ export const useWebSocketStore = defineStore('websocket', () => {
   function karaokeRoomResume(positionMs: number) {
     return send({ type: 'karaoke_room_resume', position_ms: positionMs })
   }
-  function karaokeRoomSeek(positionMs: number) {
-    return send({ type: 'karaoke_room_seek', position_ms: positionMs })
+  function karaokeRoomSeek(positionMs: number, songId: number) {
+    return send({ type: 'karaoke_room_seek', position_ms: positionMs, song_id: songId })
   }
   function karaokeRoomEnd() {
     return send({ type: 'karaoke_room_end' })
@@ -825,8 +825,8 @@ export const useWebSocketStore = defineStore('websocket', () => {
   function karaokeRoomScore(total: number, lines: number[]) {
     return send({ type: 'karaoke_room_score', total, lines })
   }
-  function karaokeRoomQueue(action: 'add' | 'next', songId?: number) {
-    return send({ type: 'karaoke_room_queue', action, song_id: songId })
+  function karaokeRoomQueue(action: 'add' | 'next', songId?: number, skipIntro?: boolean) {
+    return send({ type: 'karaoke_room_queue', action, song_id: songId, skip_intro: skipIntro })
   }
 
   // ==================== 消息处理 ====================

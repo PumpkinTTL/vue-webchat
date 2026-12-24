@@ -849,6 +849,7 @@ export interface KaraokeRoomQueueItem {
 export interface KaraokeRoomOpenMessage {
   type: 'karaoke_room_open'
   listen?: boolean
+  live_voice?: boolean
 }
 
 export interface KaraokeRoomStateMessage {
@@ -879,13 +880,12 @@ export interface KaraokeRoomSignalMessage {
 export interface KaraokeRoomSongMessage {
   type: 'karaoke_room_song'
   song_id: number
+  skip_intro: boolean
 }
 
 export interface KaraokeRoomReadyMessage {
   type: 'karaoke_room_ready'
   song_id?: number
-  lead_ms?: number
-  offset_ms?: number
 }
 
 export interface KaraokeRoomPauseMessage {
@@ -900,6 +900,7 @@ export interface KaraokeRoomResumeMessage {
 
 export interface KaraokeRoomSeekMessage {
   type: 'karaoke_room_seek'
+  song_id: number
   position_ms: number
 }
 
@@ -915,6 +916,7 @@ export interface KaraokeRoomScoreMessage {
 
 export interface KaraokeRoomQueueMessage {
   type: 'karaoke_room_queue'
+  skip_intro?: boolean
   action: 'add' | 'next'
   song_id?: number
 }

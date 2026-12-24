@@ -57,18 +57,14 @@ export function beginAudioPlayback(el: HTMLMediaElement) {
   } catch {}
 }
 
-/**
- * K 歌需要在采集人声的同时稳定播放伴奏和耳返。
- * iOS 长时间停留在 play-and-record 会被 Safari 路由到听筒并压低媒体音量，
- * 因此只在 K 歌拿到麦克风后切回媒体播放会话；普通语音通话仍保留原来的通话会话。
- */
-export function preferPlaybackDuringCapture(): boolean {
-  if (!isIOSDevice()) return false
+/** 歌房耳机模式使用已验证的媒体播放会话，其他采集保持全双工。 */
+export function setKaraokeSession(compatibility: boolean): boolean {
+  const session = getAudioSession()
+  if (!session || !isIOSDevice() || !hasCapture()) return false
+  const mode = compatibility ? 'playback' : 'play-and-record'
   try {
-    const session = getAudioSession()
-    if (!session) return false
-    if (session.type !== 'playback') session.type = 'playback'
-    return session.type === 'playback'
+    if (session.type !== mode) session.type = mode
+    return session.type === mode
   } catch {
     return false
   }

@@ -7,6 +7,7 @@ import { useWebSocketStore } from '@/store/websocket'
 import { useUserStore } from '@/store/user'
 import { useChatStore } from '@/store/chat'
 import { sendTextMessage } from '@/apis/message'
+import { findLineIndex, lineCharProgress } from '@/audio/lrc'
 import KaraokeLyrics from './KaraokeLyrics.vue'
 import type { ReverbPreset } from '@/audio/reverbIR'
 import { useV2Accent } from '@/v2/composables/useV2Accent'
@@ -52,7 +53,8 @@ const {
   accompVolume,
   monitorVolume,
   monitorOn,
-  directMonitor,
+  roomSilent,
+  monitorTone,
   invitation,
   audienceStatus,
   remoteVolume,
@@ -91,6 +93,7 @@ watch(
 )
 
 watch(isOnSeat, seated => { if (!seated) mixerOpen.value = false })
+watch(mixerOpen, open => { if (!open) karaoke.confirmHeadphones = false })
 
 onUnmounted(() => {
   if (songSearchTimer) clearTimeout(songSearchTimer)
@@ -125,13 +128,20 @@ const canPickSong = computed(
 )
 
 const durationMs = computed(() => song.value?.duration_ms || 0)
-const progressPercent = computed(() => {
-  const total = durationMs.value
-  if (total <= 0) return 0
-  return Math.min(100, (positionMs.value / total) * 100)
+const previewMs = ref<number | null>(null)
+const canSeek = computed(() => isOnSeat.value && durationMs.value > 0
+  && ['singing', 'paused', 'countdown'].includes(phase.value))
+const shownMs = computed(() => previewMs.value ?? positionMs.value)
+const lyricOffset = computed(() => Number(song.value?.lyrics_offset_ms || 0))
+const shownLine = computed(() => previewMs.value === null ? currentLineIndex.value
+  : findLineIndex(lines.value, shownMs.value - lyricOffset.value))
+const shownProgress = computed(() => {
+  if (previewMs.value === null) return currentProgress.value
+  const line = lines.value[shownLine.value]
+  return line ? lineCharProgress(line, shownMs.value - lyricOffset.value) : 0
 })
-
-const timeText = computed(() => formatMs(positionMs.value))
+watch([song, canSeek], () => { previewMs.value = null })
+const timeText = computed(() => formatMs(shownMs.value))
 const durationText = computed(() => formatMs(durationMs.value))
 
 const myScore = computed(() => {
@@ -170,9 +180,10 @@ const peerStatus = computed(() => {
 const stageStateText = computed(() => {
   if (phase.value === 'loading') return loadingSong.value ? '伴奏准备中' : '等待就绪'
   if (phase.value === 'countdown') return '准备开始'
+  if (karaoke.waitingForSinger && phase.value === 'singing') return '等待歌手起播'
   if (phase.value === 'singing') return performanceMode.value + '中'
   if (phase.value === 'paused') return '已暂停'
-  return '待点歌'
+  return seats.value.some(s => s.user_id) ? '自由说话' : '待点歌'
 })
 
 function levelPercent(id: number) {
@@ -210,7 +221,7 @@ function seatStateText(seat: { user_id: number | null; muted: boolean }): string
     return phase.value === 'singing' ? '演唱中' : '麦开'
   }
   if (seat.muted) return '对方闭麦'
-  if (!isOnSeat.value) return phase.value === 'singing' ? '演唱中' : '麦上'
+  if (!isOnSeat.value) return phase.value === 'singing' ? '演唱中' : '麦开'
   if (peerState.value === 'connecting') return '连麦中…'
   if (peerState.value === 'connected') return '已连麦'
   return '等待连麦'
@@ -240,12 +251,13 @@ function handleEndSong() {
   karaoke.endSong()
 }
 
+function previewSeek(e: Event) {
+  if (canSeek.value) previewMs.value = (e.target as HTMLInputElement).valueAsNumber
+}
+
 function handleSeek(e: Event) {
-  const input = e.target as HTMLInputElement
-  const percent = Number(input.value)
-  if (durationMs.value > 0) {
-    karaoke.seek(Math.round((percent / 100) * durationMs.value))
-  }
+  if (canSeek.value) karaoke.seek((e.target as HTMLInputElement).valueAsNumber)
+  previewMs.value = null
 }
 
 function setAccompVolume(e: Event) {
@@ -448,15 +460,18 @@ async function sendBarrage() {
                 <div v-else-if="loadingSong" class="k-hint">正在准备伴奏…</div>
                 <div v-else-if="!song" class="k-empty">
                   <div class="k-empty__title">{{ isOnSeat ? '唱一首吧' : '独唱或合唱' }}</div>
-                  <div class="k-empty__desc">{{ isOnSeat ? '直接点歌独唱，也可以邀请好友合唱' : '留在房间即可听歌，戴上耳机后可上麦演唱。' }}</div>
+                  <div class="k-empty__desc">{{ isOnSeat ? '已上麦，房内成员可以听你说话。点歌开始演唱。' : '进房即可旁听，上麦可以说话或点歌。' }}</div>
                   <button v-if="isOnSeat" class="k-primary" :disabled="!canPickSong" @click="focusSongMenu">点歌开始</button>
                 </div>
                 <template v-else>
                   <div class="k-lyrics">
                     <KaraokeLyrics v-if="lines.length"
                       :lines="lines"
-                      :current-index="currentLineIndex"
-                      :progress="currentProgress"
+                      :current-index="shownLine"
+                      :progress="shownProgress"
+                      :seekable="canSeek"
+                      :preview="previewMs !== null"
+                      @seek="karaoke.seek($event + lyricOffset)"
                       :has-word-level="hasWordLevel"
                     />
                     <div v-if="!lines.length" class="k-hint">这首歌没有歌词，直接唱吧</div>
@@ -468,10 +483,15 @@ async function sendBarrage() {
                       class="k-range"
                       type="range"
                       min="0"
-                      max="100"
-                      step="0.1"
-                      :value="progressPercent"
-                      :disabled="!isOnSeat"
+                      aria-label="歌曲进度"
+                      :aria-valuetext="timeText"
+                      :max="durationMs"
+                      step="100"
+                      :value="shownMs"
+                      :disabled="!canSeek"
+                      @input="previewSeek"
+                      @pointercancel="previewMs = null"
+                      @blur="previewMs = null"
                       @change="handleSeek"
                     />
                     <span class="k-time">{{ durationText }}</span>
@@ -524,6 +544,10 @@ async function sendBarrage() {
                     <a class="k-link" :href="songManageUrl" target="_blank" rel="noopener noreferrer">曲库管理</a>
                   </span>
                 </div>
+                <button class="k-chip k-intro" :class="{ 'is-on': karaoke.skipIntro }" role="switch"
+                  :aria-checked="karaoke.skipIntro" aria-label="自动跳过前奏" @click="karaoke.toggleSkipIntro()">
+                  {{ karaoke.skipIntro ? '自动跳过前奏 · 留 4 秒' : '从头播放 · 保留前奏' }}
+                </button>
                 <input
                   v-model="songKeyword"
                   class="k-search"
@@ -625,13 +649,21 @@ async function sendBarrage() {
               <span class="k-mic-control__label">{{ isOnSeat ? (muted ? '闭麦' : '麦开') : '未上麦' }}</span>
             </div>
 
-            <button class="k-pill" :disabled="!isOnSeat && !song" :aria-expanded="mixerOpen" @click="mixerOpen = !mixerOpen">
+            <button class="k-pill" :aria-pressed="roomSilent" :title="roomSilent ? '恢复本机声音' : '仅静音本机播放，不影响麦克风'" @click="karaoke.toggleRoomSound()">
+              <svg width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true">
+                <path d="M11 4 5 9H2v6h3l6 5z"/>
+                <path v-if="roomSilent" d="m16 9 6 6m0-6-6 6"/>
+                <path v-else d="M15 9a5 5 0 0 1 0 6m3-10a9 9 0 0 1 0 14"/>
+              </svg>
+              {{ roomSilent ? '恢复声音' : '本机静音' }}
+            </button>
+            <button class="k-pill" :disabled="!isOnSeat && !peerSeat && !song" :aria-expanded="mixerOpen" @click="mixerOpen = !mixerOpen">
               <svg width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none" aria-hidden="true">
                 <path d="M4 4v5m0 6v5M12 4v10m0 5v1M20 4v1m0 6v9"/><circle cx="4" cy="12" r="2.5"/><circle cx="12" cy="16.5" r="2.5"/><circle cx="20" cy="8" r="2.5"/>
               </svg>
               调音
             </button>
-            <div v-if="mixerOpen && (isOnSeat || song)" class="k-mixer-mask" @click.self="mixerOpen = false" @keydown.esc="mixerOpen = false">
+            <div v-if="mixerOpen && (isOnSeat || peerSeat || song)" class="k-mixer-mask" @click.self="mixerOpen = false" @keydown.esc="mixerOpen = false">
               <section class="k-mixer" role="dialog" aria-modal="true" aria-label="合唱调音">
                 <header><strong>合唱调音</strong><button class="k-link" @click="mixerOpen = false">完成</button></header>
                 <div class="k-mixer__line">
@@ -645,22 +677,35 @@ async function sendBarrage() {
                   <output>{{ Math.round(remoteVolume * 100) }}%</output>
                 </div>
                 <div v-if="isOnSeat" class="k-mixer__line">
-                  <button class="k-chip" role="switch" :aria-checked="monitorOn" :class="{ 'is-on': monitorOn }" @click="karaoke.toggleMonitor()">
+                  <button class="k-chip" role="switch" :disabled="muted || roomSilent || karaoke.speakerOutput" :aria-checked="monitorOn" :class="{ 'is-on': monitorOn }" @click="karaoke.toggleMonitor()">
                     耳返{{ monitorOn ? '开' : '关' }}
                   </button>
                   <input aria-label="耳返音量" class="k-range" type="range" min="0" max="1.5" step="0.05" :value="monitorVolume" :disabled="!monitorOn" @input="setMonitorVolume" />
                   <output>{{ Math.round(monitorVolume * 100) }}%</output>
                 </div>
                 <div v-if="isOnSeat" class="k-reverb">
-                  <button class="k-chip" :class="{ 'is-on': directMonitor }" @click="karaoke.setDirectMonitor(true)">直通耳返</button>
-                  <button class="k-chip" :class="{ 'is-on': !directMonitor }" @click="karaoke.setDirectMonitor(false)">录音棚耳返</button>
+                  <button v-for="tone in (['direct', 'warm', 'studio'] as const)" :key="tone" class="k-chip"
+                    :class="{ 'is-on': monitorTone === tone }" :aria-pressed="monitorTone === tone" @click="karaoke.setMonitorTone(tone)">
+                    {{ { direct: '直通耳返', warm: '温暖耳返', studio: '录音棚耳返' }[tone] }}
+                  </button>
                 </div>
-                <small v-if="isOnSeat">跟唱建议使用有线耳机，耳返只给自己听</small>
-                <small v-else>{{ audienceStatus === 'connected' ? '正在旁听 · 人声自动对齐' : '正在连接歌手' }}</small>
+                <div v-if="isOnSeat && karaoke.canSelectSession && karaoke.headphones" class="k-reverb">
+                  <button class="k-chip" :class="{ 'is-on': !karaoke.compatibility }" :aria-pressed="!karaoke.compatibility"
+                    @click="karaoke.setCompatibility(false)">系统录放</button>
+                  <button class="k-chip" :class="{ 'is-on': karaoke.compatibility }" :aria-pressed="karaoke.compatibility"
+                    @click="karaoke.setCompatibility(true)">耳机播放</button>
+                </div>
+                <div v-if="isOnSeat && karaoke.confirmHeadphones" class="k-invite">
+                  <span>未识别到耳机。外放开启耳返会啸叫。</span>
+                  <button class="k-small" @click="karaoke.enableWithHeadphones()">已戴耳机，开启耳返</button>
+                  <button class="k-link" @click="karaoke.confirmHeadphones = false">取消</button>
+                </div>
+                <small v-else-if="isOnSeat">{{ muted ? '闭麦期间耳返暂停' : roomSilent ? '本机已静音，耳返暂停' : karaoke.headphones ? '耳机模式 · 耳返音色仅自己可听' : '外放保护 · 戴好耳机再开耳返' }}</small>
+                <small v-else>{{ audienceStatus === 'connected' ? (song ? '正在旁听 · 人声自动对齐' : '正在旁听 · 麦克风未开启') : '正在连接麦位' }}</small>
                 <div v-if="isOnSeat" class="k-mixer__section">
-                  <span>人声混响</span>
+                  <span>演唱时的人声 · {{ reverb === 'off' ? '无混响' : '混响' }}</span>
                   <div class="k-reverb">
-                    <button v-for="opt in reverbOptions" :key="opt.value" class="k-chip" :class="{ 'is-on': reverb === opt.value }" @click="karaoke.setReverb(opt.value)">{{ opt.label }}</button>
+                    <button v-for="opt in reverbOptions" :key="opt.value" class="k-chip" :aria-pressed="reverb === opt.value" :class="{ 'is-on': reverb === opt.value }" @click="karaoke.setReverb(opt.value)">{{ opt.label }}</button>
                   </div>
                 </div>
                 <div class="k-mixer__section">
@@ -670,13 +715,14 @@ async function sendBarrage() {
                   </header>
                   <div class="k-mixer__line">
                     <span>延后</span>
-                    <input aria-label="伴奏偏移" class="k-range" type="range" min="-250" max="250" step="5" :value="backingOffsetMs"
+                    <input aria-label="伴奏偏移" class="k-range" type="range" min="-2500" max="2500" step="10" :value="backingOffsetMs"
                       @change="karaoke.setBackingOffset(Number(($event.target as HTMLInputElement).value))" />
                     <span>提前</span>
                   </div>
                   <small>{{ backingOffsetMs ? `已${backingOffsetMs > 0 ? '提前' : '延后'} ${Math.abs(backingOffsetMs)} ms` : '自动补偿设备输出延迟' }} · 仅调整这台设备</small>
-                  <button v-if="karaoke.mySeat?.seat === 2 && peerState === 'connected'" class="k-chip" @click="karaoke.followFirstSeat()">
-                    跟唱 · 按一麦人声估算延迟
+                  <button v-if="karaoke.mySeat?.seat === 2 && peerState === 'connected'" class="k-chip"
+                    :class="{ 'is-on': karaoke.followingFirst }" :aria-pressed="karaoke.followingFirst" @click="karaoke.followFirstSeat()">
+                    {{ karaoke.followingFirst ? '跟唱中 · 取消跟随' : '跟唱 · 持续对齐一麦' }}
                   </button>
                 </div>
                 <button v-if="isOnSeat" class="k-link" @click="mixerOpen = false; karaoke.showMicDiagnostic()">麦克风诊断</button>
@@ -1345,7 +1391,10 @@ async function sendBarrage() {
   pointer-events: none;
 }
 
+.k-intro { align-self: flex-start; margin-bottom: 8px; }
+
 .k-progress {
+  .k-range { min-width: 0; height: 28px; touch-action: pan-y; }
   display: flex;
   align-items: center;
   gap: $spacing-sm;
@@ -1748,6 +1797,7 @@ async function sendBarrage() {
   &__line > :last-child { text-align: right; color: var(--k-text-2); font-variant-numeric: tabular-nums; }
   .k-range { width: 100%; min-width: 0; height: 26px; margin: 0; }
   .k-chip { height: 30px; padding: 0 7px; }
+  .k-chip:disabled { opacity: .55; cursor: default; }
   .k-chip.is-on { color: var(--v2-accent-ink); background: var(--v2-accent-soft); }
 }
 
@@ -1951,6 +2001,7 @@ async function sendBarrage() {
   }
 
   .k-controls {
+    flex-wrap: wrap;
     padding: $spacing-sm $spacing-md;
     padding-bottom: calc(#{$spacing-sm} + env(safe-area-inset-bottom, 0px));
     gap: $spacing-sm;
@@ -1965,6 +2016,6 @@ async function sendBarrage() {
   .k-badge, .k-back span { display: none; }
   .k-back { width: 32px; }
   .k-title strong { font-size: 15px; }
-  .k-pill { padding: 0 9px; }
+  .k-pill { padding: 0 9px; white-space: nowrap; }
 }
 </style>

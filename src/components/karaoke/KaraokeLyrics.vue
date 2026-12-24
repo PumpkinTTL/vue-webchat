@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref } from 'vue'
 import type { LrcLine } from '@/audio/lrc'
 
 interface Props {
@@ -7,12 +7,15 @@ interface Props {
   currentIndex: number
   progress: number
   hasWordLevel?: boolean
+  seekable?: boolean
+  preview?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
   hasWordLevel: false,
 })
 
+const emit = defineEmits<{ seek: [position: number] }>()
 const container = ref<HTMLElement>()
 const lineRefs = ref<HTMLElement[]>([])
 
@@ -48,12 +51,6 @@ const progressPercent = computed(() => {
 
 const isEmpty = computed(() => props.lines.length === 0)
 
-onMounted(() => {
-  lineRefs.value = []
-})
-onUnmounted(() => {
-  lineRefs.value = []
-})
 </script>
 
 <template>
@@ -63,6 +60,7 @@ onUnmounted(() => {
     <div
       v-else
       class="karaoke-lyrics__track"
+      :class="{ 'is-preview': preview }"
       :style="{ transform: `translate3d(0, -${scrollOffset}px, 0)` }"
     >
       <div
@@ -70,6 +68,12 @@ onUnmounted(() => {
         :key="i"
         :ref="(el) => setLineRef(el, i)"
         class="karaoke-lyrics__line"
+        :role="seekable ? 'button' : undefined"
+        :tabindex="seekable && i >= visibleRange.start && i <= visibleRange.end ? 0 : undefined"
+        :aria-label="seekable ? '跳到 ' + line.text : undefined"
+        @click="seekable && emit('seek', line.start)"
+        @keydown.enter.prevent="seekable && emit('seek', line.start)"
+        @keydown.space.prevent="seekable && emit('seek', line.start)"
         :class="{
           'is-current': i === currentIndex,
           'is-past': i < currentIndex,
@@ -122,6 +126,7 @@ onUnmounted(() => {
 .karaoke-lyrics__track {
   transition: transform $transition-slow ease-out;
   will-change: transform;
+  &.is-preview, &.is-preview .karaoke-lyrics__line { transition: none; }
 }
 
 .karaoke-lyrics__line {
@@ -134,6 +139,7 @@ onUnmounted(() => {
   text-align: center;
   transition: opacity $transition-slow, font-size $transition-base;
 
+  &[role="button"] { cursor: pointer; }
   &.is-offscreen {
     visibility: hidden;
   }
