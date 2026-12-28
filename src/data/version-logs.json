@@ -1,9 +1,20 @@
 {
   "versions": [
     {
+      "version": "2.4.14",
+      "date": "2026-12-28",
+      "isCurrent": true,
+      "features": {
+        "修复": [
+          "<strong>通话接通判定</strong> - 仅在媒体通道真正连通后记录通话成功，未接通会明确显示为未接通",
+          "<strong>iOS 通话建立</strong> - 补充 ICE 候选兜底发送与卡住后的自动重启重协商，减少一直停在建立连接的问题"
+        ]
+      }
+    },
+    {
       "version": "2.4.13",
       "date": "2026-12-23",
-      "isCurrent": true,
+      "isCurrent": false,
       "features": {
         "优化": [
           "<strong>iPhone 耳返</strong> - 恢复耳机播放会话，保留直通、音色及外放保护",

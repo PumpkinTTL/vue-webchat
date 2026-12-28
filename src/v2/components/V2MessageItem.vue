@@ -379,6 +379,7 @@ const callDetailText = computed(() => {
   if (call.status === 'ended' || call.status === 'disconnected' || call.status === 'left_room') {
     return call.duration > 0 ? formatCallDuration(call.duration) : '未接通'
   }
+  if (call.status === 'failed') return '未接通'
   if (call.status === 'declined') return '已拒绝'
   if (call.status === 'missed') return '未接听'
   return '已取消'

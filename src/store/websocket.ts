@@ -736,16 +736,19 @@ export const useWebSocketStore = defineStore('websocket', () => {
   // ==================== 语音通话：发送 ====================
 
   function voiceInvite(targetUserId: number, participantId: string) {
-    return send({ type: 'voice_invite', target_user_id: targetUserId, participant_id: participantId })
+    return send({ type: 'voice_invite', target_user_id: targetUserId, participant_id: participantId, media_ack: true })
   }
   function voiceAccept(callId: string, participantId: string) {
-    return send({ type: 'voice_accept', call_id: callId || undefined, participant_id: participantId })
+    return send({ type: 'voice_accept', call_id: callId || undefined, participant_id: participantId, media_ack: true })
   }
   function voiceDecline(callId?: string) {
     return send({ type: 'voice_decline', call_id: callId || undefined })
   }
   function voiceSignal(callId: string, payload: unknown) {
     return send({ type: 'voice_signal', call_id: callId || undefined, payload })
+  }
+  function voiceConnected(callId: string) {
+    return send({ type: 'voice_connected', call_id: callId || undefined })
   }
   function voiceResume(callId: string, participantId: string) {
     return send({ type: 'voice_resume', call_id: callId, participant_id: participantId })
@@ -1625,6 +1628,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
     voiceAccept,
     voiceDecline,
     voiceSignal,
+    voiceConnected,
     voiceResume,
     voiceEnd,
     

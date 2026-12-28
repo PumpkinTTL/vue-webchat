@@ -154,12 +154,14 @@ export interface VoiceInviteMessage {
   type: 'voice_invite'
   target_user_id: number
   participant_id: string
+  media_ack?: boolean
 }
 
 export interface VoiceAcceptMessage {
   type: 'voice_accept'
   call_id?: string
   participant_id: string
+  media_ack?: boolean
 }
 
 export interface VoiceDeclineMessage {
@@ -172,6 +174,11 @@ export interface VoiceSignalMessage {
   call_id?: string
   /** SDP 或 ICE candidate，服务端不解析，原样转发 */
   payload: unknown
+}
+
+export interface VoiceConnectedMessage {
+  type: 'voice_connected'
+  call_id?: string
 }
 
 export interface VoiceResumeMessage {
@@ -283,6 +290,7 @@ export type ClientMessage =
   | VoiceAcceptMessage
   | VoiceDeclineMessage
   | VoiceSignalMessage
+  | VoiceConnectedMessage
   | VoiceResumeMessage
   | VoiceEndMessage
   | KaraokeInviteMessage
@@ -335,7 +343,7 @@ export interface RoomJoinedResponse {
 
 export interface CallRecordInfo {
   duration: number
-  status: 'ended' | 'canceled' | 'declined' | 'missed' | 'disconnected' | 'left_room'
+  status: 'ended' | 'failed' | 'canceled' | 'declined' | 'missed' | 'disconnected' | 'left_room'
 }
 
 export interface MessageResponse {

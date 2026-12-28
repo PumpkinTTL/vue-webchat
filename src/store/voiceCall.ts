@@ -111,6 +111,8 @@ const RING_TIMEOUT_MS = 35000
 const CONNECT_TIMEOUT_MS = 20000
 /** 移动端切后台后 WebSocket/媒体链路可能短暂挂起，给恢复留出足够窗口。 */
 const RECOVERY_TIMEOUT_MS = 35000
+/** 协商完成后，一侧候选长时间为空时触发一次 ICE 重启。 */
+const ICE_RECOVERY_DELAY_MS = 4500
 
 /** 秒 → mm:ss */
 function formatDuration(sec: number): string {
@@ -200,9 +202,15 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let pc: RTCPeerConnection | null = null
   let callIceServers: Promise<RTCIceServer[]> | null = null
   const iceTraces = new WeakMap<RTCPeerConnection, CallIceTrace>()
+  const sentIceCandidates = new WeakMap<RTCPeerConnection, Set<string>>()
   let callGeneration = 0
   let signalChain: Promise<void> = Promise.resolve()
   let pendingCandidates: RTCIceCandidateInit[] = []
+  let isCallInitiator = false
+  let mediaConnectedNotified = false
+  let iceRecoveryAttempted = false
+  let iceRecoveryTimer: ReturnType<typeof setTimeout> | null = null
+  let iceCandidateScanTimer: ReturnType<typeof setTimeout> | null = null
   let acceptingCall = false
   let localStream: MediaStream | null = null
   let micRequest: MicRequest | null = null
@@ -308,6 +316,17 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
   function cleanupPeer() {
     callGeneration++
+    isCallInitiator = false
+    mediaConnectedNotified = false
+    iceRecoveryAttempted = false
+    if (iceRecoveryTimer) {
+      clearTimeout(iceRecoveryTimer)
+      iceRecoveryTimer = null
+    }
+    if (iceCandidateScanTimer) {
+      clearTimeout(iceCandidateScanTimer)
+      iceCandidateScanTimer = null
+    }
     micSwitchRequest++
     pendingMicTrack?.stop()
     pendingMicTrack = null
@@ -1657,11 +1676,61 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
+  function clearIceRecoveryTimer() {
+    if (iceRecoveryTimer) {
+      clearTimeout(iceRecoveryTimer)
+      iceRecoveryTimer = null
+    }
+  }
+
+  function clearIceCandidateScanTimer() {
+    if (iceCandidateScanTimer) {
+      clearTimeout(iceCandidateScanTimer)
+      iceCandidateScanTimer = null
+    }
+  }
+
+  function isPeerMediaConnected(conn: RTCPeerConnection): boolean {
+    return conn.connectionState === 'connected'
+      || conn.iceConnectionState === 'connected'
+      || conn.iceConnectionState === 'completed'
+  }
+
+  function notifyVoiceConnected(conn: RTCPeerConnection) {
+    if (pc !== conn || mediaConnectedNotified || !callId.value) return
+    if (useWebSocketStore().voiceConnected(callId.value)) {
+      mediaConnectedNotified = true
+    }
+  }
+
+  function handlePeerConnected(conn: RTCPeerConnection) {
+    if (pc !== conn) return
+    attachVoiceTrack(conn)
+    if (state.value === 'connecting') {
+      if (connectWatchdog) {
+        clearTimeout(connectWatchdog)
+        connectWatchdog = null
+      }
+      state.value = 'active'
+      clearError()
+      if (!startedAt.value) startedAt.value = Date.now()
+      persistCallSnapshot()
+      scheduleAudioStats()
+      recoverAudio()
+    }
+    stopRingtone()
+    clearIceRecoveryTimer()
+    clearIceCandidateScanTimer()
+    notifyVoiceConnected(conn)
+  }
+
   function createPeer(iceServers: RTCIceServer[]): RTCPeerConnection {
     // 通话、共享音视频和数据通道使用同一组 ICE 候选，优先直连。
     const conn = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' })
     const iceTrace = new CallIceTrace(iceServers)
+    const sentCandidates = new Set<string>()
     iceTraces.set(conn, iceTrace)
+    sentIceCandidates.set(conn, sentCandidates)
 
     conn.ondatachannel = (event) => {
       if (pc === conn) screenShare.bindChannel(event.channel)
@@ -1670,14 +1739,20 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     conn.onicecandidate = (ev) => {
       if (pc !== conn) return
       if (ev.candidate) {
+        const candidateText = (ev.candidate.candidate || '').trim()
+        if (candidateText && sentCandidates.has(candidateText)) return
         const resumeGeneration = peerResumeGenerations.get(conn) || 0
         const sent = useWebSocketStore().voiceSignal(callId.value, {
           type: 'candidate',
           candidate: ev.candidate.toJSON(),
           ...(resumeGeneration ? { resume_generation: resumeGeneration } : {}),
         })
-        if (sent) iceTrace.record('sent', ev.candidate.candidate)
-        else if (ev.candidate.candidate) iceTrace.failedSends++
+        if (sent) {
+          if (candidateText) sentCandidates.add(candidateText)
+          iceTrace.record('sent', candidateText)
+        } else if (candidateText) {
+          iceTrace.failedSends++
+        }
       }
     }
     conn.onicecandidateerror = ({ errorCode }) => {
@@ -1700,20 +1775,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       if (pc !== conn) return
       const s = conn.connectionState
       if (s === 'connected') {
-        attachVoiceTrack(conn)
-        if (state.value === 'connecting') {
-          if (connectWatchdog) {
-            clearTimeout(connectWatchdog)
-            connectWatchdog = null
-          }
-          state.value = 'active'
-          clearError()
-          if (!startedAt.value) startedAt.value = Date.now()
-          persistCallSnapshot()
-          scheduleAudioStats()
-          recoverAudio()
-        }
-        stopRingtone()
+        handlePeerConnected(conn)
       } else if (s === 'failed' && state.value !== 'recovering') {
         finishFailedConnection('voice-call-ice-failed')
       }
@@ -1723,20 +1785,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     conn.oniceconnectionstatechange = () => {
       if (pc !== conn) return
       if (conn.iceConnectionState === 'connected' || conn.iceConnectionState === 'completed') {
-        attachVoiceTrack(conn)
-        if (state.value === 'connecting') {
-          if (connectWatchdog) {
-            clearTimeout(connectWatchdog)
-            connectWatchdog = null
-          }
-          state.value = 'active'
-          clearError()
-          if (!startedAt.value) startedAt.value = Date.now()
-          persistCallSnapshot()
-          scheduleAudioStats()
-          recoverAudio()
-        }
-        stopRingtone()
+        handlePeerConnected(conn)
       } else if (conn.iceConnectionState === 'failed' && state.value !== 'recovering') {
         finishFailedConnection('voice-call-ice-failed')
       }
@@ -1771,8 +1820,113 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       ...(resumeGeneration ? { resume_generation: resumeGeneration } : {}),
     })
     const trace = iceTraces.get(conn)
-    if (sent) trace?.record('sent', sdp?.sdp)
-    else if (trace) trace.failedSends++
+    if (sent) {
+      trace?.record('sent', sdp?.sdp)
+      scheduleEmbeddedCandidateScan(conn)
+    } else if (trace) {
+      trace.failedSends++
+    }
+  }
+
+  /** iOS 偶发不派发 onicecandidate 事件时，从 localDescription 提取候选作为兜底。 */
+  function flushEmbeddedLocalCandidates(conn: RTCPeerConnection) {
+    if (pc !== conn || !callId.value) return
+    const sdp = conn.localDescription?.sdp
+    const sentCandidates = sentIceCandidates.get(conn)
+    if (!sdp || !sentCandidates) return
+    const trace = iceTraces.get(conn)
+    let lineIndex = -1
+    let mid = ''
+    for (const line of sdp.split(/\r?\n/)) {
+      if (line.startsWith('m=')) {
+        lineIndex += 1
+        mid = ''
+        continue
+      }
+      if (line.startsWith('a=mid:')) {
+        mid = line.slice(6).trim()
+        continue
+      }
+      if (!line.startsWith('a=candidate:')) continue
+      const candidateText = line.slice(2).trim()
+      if (!candidateText || sentCandidates.has(candidateText)) continue
+      const candidate: RTCIceCandidateInit = {
+        candidate: candidateText,
+        sdpMid: mid || null,
+        sdpMLineIndex: lineIndex >= 0 ? lineIndex : null,
+      }
+      const sent = useWebSocketStore().voiceSignal(callId.value, { type: 'candidate', candidate })
+      if (!sent) {
+        if (trace) trace.failedSends++
+        continue
+      }
+      sentCandidates.add(candidateText)
+      trace?.record('sent', candidateText)
+    }
+  }
+
+  function scheduleEmbeddedCandidateScan(conn: RTCPeerConnection) {
+    clearIceCandidateScanTimer()
+    const generation = callGeneration
+    flushEmbeddedLocalCandidates(conn)
+    iceCandidateScanTimer = setTimeout(() => {
+      iceCandidateScanTimer = null
+      if (pc !== conn || generation !== callGeneration) return
+      flushEmbeddedLocalCandidates(conn)
+    }, 1200)
+  }
+
+  async function restartStalledIce(conn: RTCPeerConnection, generation: number, previousSummary = '') {
+    const trace = iceTraces.get(conn)
+    void reportMicDiagnostic(
+      'voice-call-ice-restart',
+      `state=${conn.connectionState}/${conn.iceConnectionState} gathering=${conn.iceGatheringState} ${previousSummary || trace?.summary() || ''}`,
+    )
+    try {
+      if (conn.signalingState !== 'stable') return
+      if (typeof conn.restartIce === 'function') {
+        try {
+          conn.restartIce()
+        } catch {}
+      }
+      const offer = await conn.createOffer({ iceRestart: true })
+      if (pc !== conn || generation !== callGeneration || mediaConnectedNotified) return
+      if (conn.signalingState !== 'stable') return
+      await conn.setLocalDescription(offer)
+      if (pc !== conn || generation !== callGeneration || mediaConnectedNotified) return
+      sendVoiceDescription(conn, 'offer')
+      scheduleEmbeddedCandidateScan(conn)
+    } catch (error) {
+      if (pc !== conn || generation !== callGeneration) return
+      void reportMicDiagnostic(
+        'voice-call-ice-restart-failed',
+        `state=${conn.connectionState}/${conn.iceConnectionState} signaling=${conn.signalingState} gathering=${conn.iceGatheringState}`,
+        error,
+      )
+    }
+  }
+
+  function scheduleIceRecovery(conn: RTCPeerConnection) {
+    clearIceRecoveryTimer()
+    if (!isCallInitiator || pc !== conn || iceRecoveryAttempted) return
+    const generation = callGeneration
+    iceRecoveryTimer = setTimeout(() => {
+      iceRecoveryTimer = null
+      if (!isCallInitiator || iceRecoveryAttempted) return
+      if (pc !== conn || generation !== callGeneration) return
+      if (!['connecting', 'recovering'].includes(state.value)) return
+      if (conn.signalingState !== 'stable' || !conn.localDescription || !conn.remoteDescription) return
+      if (isPeerMediaConnected(conn)) return
+      flushEmbeddedLocalCandidates(conn)
+      const trace = iceTraces.get(conn)
+      if (!trace) return
+      // 仅当任意一侧完全没有可交换候选时才重启，避免干扰正常慢网连接的短时协商。
+      if (trace.sent.size > 0 && trace.received.size > 0) return
+      iceRecoveryAttempted = true
+      const previousSummary = trace.summary()
+      trace.resetForRestart()
+      void restartStalledIce(conn, generation, previousSummary)
+    }, ICE_RECOVERY_DELAY_MS)
   }
 
   async function handleVoiceSignal(conn: RTCPeerConnection, payload: VoiceSignalPayload, generation: number) {
@@ -1818,6 +1972,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       await conn.setLocalDescription(answer)
       if (!current()) return
       sendVoiceDescription(conn, 'answer')
+    } else if (isCallInitiator) {
+      scheduleIceRecovery(conn)
     }
     void applyHighQualityAudio()
   }
@@ -1862,6 +2018,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     if (isBusy.value) return
     clearError()
     const generation = callGeneration
+    isCallInitiator = true
     peerUserId.value = targetUserId
     participantId = createCallParticipantId()
     peerNickname.value = targetNickname
@@ -1937,6 +2094,9 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     callGeneration++
     pendingCandidates = []
     signalChain = Promise.resolve()
+    iceRecoveryAttempted = false
+    clearIceRecoveryTimer()
+    clearIceCandidateScanTimer()
     if (connectWatchdog) {
       clearTimeout(connectWatchdog)
       connectWatchdog = null
@@ -2233,6 +2393,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         ws.voiceDecline(data.call_id)
         return
       }
+      isCallInitiator = false
       peerUserId.value = data.from_user_id
       participantId = createCallParticipantId()
       peerNickname.value = data.from_nickname
@@ -2364,6 +2525,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       pendingResumeSignals = []
       startConnectWatchdog()
       const asOfferer = Number(data.resume_user_id) === Number(ws.currentUserId)
+      isCallInitiator = asOfferer
       return prepareResumedPeer(asOfferer, data.call_id, generation)
     })
 

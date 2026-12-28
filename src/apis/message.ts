@@ -36,7 +36,7 @@ export interface Message {
   // 通话记录（系统消息）
   call?: {
     duration: number
-    status: 'ended' | 'canceled' | 'declined' | 'missed' | 'disconnected' | 'left_room'
+    status: 'ended' | 'failed' | 'canceled' | 'declined' | 'missed' | 'disconnected' | 'left_room'
   }
   // 引用回复
   reply_to?: {

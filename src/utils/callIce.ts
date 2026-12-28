@@ -13,6 +13,7 @@ export class CallIceTrace {
   acceptedCandidates = 0
   rejectedCandidates = 0
   failedSends = 0
+  restarts = 0
   private readonly hasRelay: boolean
 
   constructor(servers: RTCIceServer[]) {
@@ -29,7 +30,16 @@ export class CallIceTrace {
 
   summary() {
     const list = (items: Iterable<string | number>) => [...items].sort().join(',') || 'none'
-    return `iceSignaling: sent=${list(this.sent)} received=${list(this.received)} accepted=${this.acceptedCandidates} rejected=${this.rejectedCandidates} sendFailed=${this.failedSends} relayConfigured=${this.hasRelay} serverErrors=${list(this.serverErrors)}`
+    return `iceSignaling: sent=${list(this.sent)} received=${list(this.received)} accepted=${this.acceptedCandidates} rejected=${this.rejectedCandidates} sendFailed=${this.failedSends} relayConfigured=${this.hasRelay} serverErrors=${list(this.serverErrors)} restarts=${this.restarts}`
+  }
+
+  resetForRestart() {
+    this.sent.clear()
+    this.received.clear()
+    this.acceptedCandidates = 0
+    this.rejectedCandidates = 0
+    this.failedSends = 0
+    this.restarts += 1
   }
 
   failureMessage(peer: RTCPeerConnection) {
