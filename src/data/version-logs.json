@@ -1,9 +1,19 @@
 {
   "versions": [
     {
+      "version": "2.4.15",
+      "date": "2026-12-29",
+      "isCurrent": true,
+      "features": {
+        "修复": [
+          "<strong>闭麦底噪与发送</strong> - 闭麦改为摘除通话发送轨并立即断开耳返/本地电平采集，避免 iOS Safari 18 禁用音轨异常发送与底噪，开麦恢复原麦克风轨"
+        ]
+      }
+    },
+    {
       "version": "2.4.14",
       "date": "2026-12-28",
-      "isCurrent": true,
+      "isCurrent": false,
       "features": {
         "修复": [
           "<strong>通话接通判定</strong> - 仅在媒体通道真正连通后记录通话成功，未接通会明确显示为未接通",

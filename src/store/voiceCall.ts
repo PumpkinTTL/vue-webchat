@@ -218,6 +218,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let micRecoveryPending = false
   let micRecoveryTimer: ReturnType<typeof setTimeout> | null = null
   let micSwitchRequest = 0
+  let muteSyncRequest = 0
+  let muteSyncChain: Promise<void> = Promise.resolve()
   let pendingMicTrack: MediaStreamTrack | null = null
   let inputChangeWhileMuted = false
   let activeInputDeviceId = ''
@@ -247,6 +249,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   let mediaPlaybackRequest = 0
   /** 记录每个连接上真正的通话麦克风轨，接收端只播放与它配对的接收轨。 */
   const voiceAudioTracks = new WeakMap<RTCPeerConnection, MediaStreamTrack>()
+  /** 记录通话发送器：闭麦时直接摘掉发送轨，避免只依赖 enabled=false 在 iOS Safari 上失效。 */
+  const voiceAudioSenders = new WeakMap<RTCPeerConnection, RTCRtpSender>()
   /** 屏幕共享专用的第二条 audio m-line；普通通话播放必须明确排除这个 mid。 */
   const screenAudioMids = new WeakMap<RTCPeerConnection, string>()
   const watchedRemoteTracks = new WeakSet<MediaStreamTrack>()
@@ -316,6 +320,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
 
   function cleanupPeer() {
     callGeneration++
+    muteSyncRequest++
+    muteSyncChain = Promise.resolve()
     isCallInitiator = false
     mediaConnectedNotified = false
     iceRecoveryAttempted = false
@@ -709,7 +715,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         throw new Error('通话已取消')
       }
       micSessionBoosted = req.boosted
-      for (const track of req.stream.getAudioTracks()) track.enabled = !muted.value
+      for (const track of req.stream.getAudioTracks()) track.enabled = true
       return req.stream
     }
 
@@ -874,28 +880,32 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
         processingError.value = fallbackNotice
         return true
       }
-      next.enabled = !muted.value
+      next.enabled = true
 
       let sender: RTCRtpSender | undefined
       if (conn) {
-        const voiceTrack = voiceAudioTracks.get(conn) || previousTrack
-        sender = conn.getSenders().find((item) => item.track === voiceTrack)
-          || conn.getTransceivers().find((item) => item.sender.track === voiceTrack)?.sender
+        sender = voiceAudioSenders.get(conn)
+        if (!sender) {
+          const voiceTrack = voiceAudioTracks.get(conn) || previousTrack
+          sender = conn.getSenders().find((item) => item.track === voiceTrack)
+            || conn.getTransceivers().find((item) => item.sender.track === voiceTrack)?.sender
+        }
         if (!sender) throw new Error('没有找到通话麦克风发送器')
         // replaceTrack 异步切换期间，闭麦必须同时作用于新旧两条轨道。
         pendingMicTrack = next
         try {
-          await sender.replaceTrack(next)
+          await sender.replaceTrack(muted.value ? null : next)
         } finally {
           if (pendingMicTrack === next) pendingMicTrack = null
         }
         if (request !== micSwitchRequest || generation !== callGeneration
           || pc !== conn || localStream !== previous) {
-          if (pc === conn) await sender.replaceTrack(previousTrack).catch(() => {})
+          if (pc === conn) await sender.replaceTrack(muted.value ? null : previousTrack).catch(() => {})
           replacement.getTracks().forEach((track) => track.stop())
           return false
         }
         voiceAudioTracks.set(conn, next)
+        voiceAudioSenders.set(conn, sender)
       }
 
       micSessionBoosted = micSessionBoosted || req.boosted
@@ -911,6 +921,7 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       inputLabel.value = activeInputLabel(next)
       await initializeCaptureProcessing(next)
       if (localStream !== replacement || generation !== callGeneration) return false
+      if (conn && sender) syncMutedSender(conn, replacement)
       if (sidetone.value) void startSidetoneGraph()
       processingError.value = fallbackNotice
       return true
@@ -1470,10 +1481,14 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       lines.push(`signaling: ${pc.signalingState} remoteDescription=${!!pc.remoteDescription} queuedIce=${pendingCandidates.length}`)
       const iceTrace = iceTraces.get(pc)
       if (iceTrace) lines.push(`call: ${callId.value}`, `iceGathering: ${pc.iceGatheringState}`, iceTrace.summary())
+      const voiceSender = voiceAudioSenders.get(pc)
       const localVoiceTrack = localStream?.getAudioTracks()[0]
-      const voiceTransceiver = localVoiceTrack
-        ? pc.getTransceivers().find(t => t.sender.track === localVoiceTrack)
-        : null
+      const voiceTransceiver = (voiceSender
+        ? pc.getTransceivers().find(t => t.sender === voiceSender)
+        : localVoiceTrack ? pc.getTransceivers().find(t => t.sender.track === localVoiceTrack) : null)
+      lines.push(
+        `mute: callMuted=${muted.value} senderTrack=${voiceSender?.track ? 'attached' : 'null'} monitor=${sidetoneGraph ? 'on' : 'off'}`
+      )
       const playbackTrack = remoteStream?.getAudioTracks()[0]
       lines.push(
         `voiceRoute: localMid=${voiceTransceiver?.mid ?? 'none'} receiver=${voiceTransceiver?.receiver.track.id ?? 'none'} playback=${playbackTrack?.id ?? 'none'} matched=${!!playbackTrack && playbackTrack === voiceTransceiver?.receiver.track}`
@@ -1624,7 +1639,8 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   async function applyHighQualityAudio() {
     if (!pc) return
     try {
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'audio')
+      const sender = voiceAudioSenders.get(pc)
+        || pc.getSenders().find((s) => s.track?.kind === 'audio')
       if (!sender) return
 
       const params = sender.getParameters()
@@ -1657,8 +1673,9 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       if (voiceTransceiver?.receiver.track) return voiceTransceiver.receiver.track
     }
     const localTrack = voiceAudioTracks.get(conn)
-    if (!localTrack) return null
-    const transceiver = transceivers.find((item) => item.sender.track === localTrack)
+    const voiceSender = voiceAudioSenders.get(conn)
+    const transceiver = (voiceSender ? transceivers.find((item) => item.sender === voiceSender) : undefined)
+      || (localTrack ? transceivers.find((item) => item.sender.track === localTrack) : undefined)
     const remoteTrack = transceiver?.receiver.track
     return remoteTrack?.kind === 'audio' ? remoteTrack : null
   }
@@ -1765,7 +1782,11 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       const screenAudioMid = screenAudioMids.get(conn)
       if (screenAudioMid && ev.transceiver?.mid === screenAudioMid) return
       const localVoiceTrack = voiceAudioTracks.get(conn)
-      if (!screenAudioMid && localVoiceTrack && ev.transceiver?.sender?.track !== localVoiceTrack) return
+      const voiceSender = voiceAudioSenders.get(conn)
+      const senderMatchesVoice = voiceSender
+        ? ev.transceiver?.sender === voiceSender
+        : ev.transceiver?.sender?.track === localVoiceTrack
+      if (!screenAudioMid && localVoiceTrack && !senderMatchesVoice) return
       if (!screenAudioMid && !localVoiceTrack && screenShare.handleTrack(ev)) return
       attachVoiceTrack(conn, ev.track)
     }
@@ -2084,9 +2105,48 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
   function addLocalTracks(conn: RTCPeerConnection) {
     if (!localStream) return
     localStream.getTracks().forEach((track) => {
-      conn.addTrack(track, localStream!)
-      if (track.kind === 'audio') voiceAudioTracks.set(conn, track)
+      const sender = conn.addTrack(track, localStream!)
+      if (track.kind === 'audio') {
+        voiceAudioTracks.set(conn, track)
+        voiceAudioSenders.set(conn, sender)
+        if (muted.value) syncMutedSender(conn, localStream)
+      }
     })
+  }
+
+  /**
+   * 闭麦通过发送器摘轨实现，不切 track.enabled：
+   * - 即使 Safari 仍向禁用轨送数据，sender 没有轨道也不会把麦克风发给对方；
+   * - 避免 iOS 切换 enabled 触发音频单元异常噪音；
+   * - 开麦时恢复当前仍存活的原麦克风轨。
+   */
+  function syncMutedSender(
+    conn: RTCPeerConnection | null = pc,
+    stream: MediaStream | null = localStream,
+  ) {
+    const request = ++muteSyncRequest
+    const track = stream?.getAudioTracks()[0]
+    const sender = conn ? voiceAudioSenders.get(conn) : undefined
+    if (!conn || !track || !sender) return
+    muteSyncChain = muteSyncChain.then(async () => {
+      if (request !== muteSyncRequest || pc !== conn || localStream !== stream) return
+      if (muted.value) {
+        try {
+          await sender.replaceTrack(null)
+        } catch {
+          if (pc === conn && localStream === stream && muted.value) track.enabled = false
+        }
+        return
+      }
+      track.enabled = true
+      try {
+        await sender.replaceTrack(track)
+      } catch {
+        if (pc === conn && localStream === stream && !muted.value) {
+          showErrorNotice('恢复麦克风失败，请重新点按开麦', 5000)
+        }
+      }
+    }).catch(() => {})
   }
 
   /** 刷新恢复时只重建 PeerConnection，保留仍在工作的麦克风采集链。 */
@@ -2178,18 +2238,22 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
     }
   }
 
-  /** 保留发送器和远端播放链路，闭麦时停掉本地监听，开麦恢复耳返偏好。 */
+  /**
+   * 闭麦不切换 track.enabled（iOS Safari 18 对禁用音轨存在异常发送/底噪问题），
+   * 改为摘掉 RTCRtpSender 的发送轨；同时立即断开耳返和本地电平采集。
+   * 开麦时把仍然存活的原麦克风轨接回发送器并恢复耳返偏好。
+   */
   function toggleMute() {
     if (!localStream) return
     muted.value = !muted.value
-    for (const track of localStream.getAudioTracks()) track.enabled = !muted.value
-    if (pendingMicTrack) pendingMicTrack.enabled = !muted.value
+    const stream = localStream
     if (muted.value) {
       if (micRecoveryTimer) { clearTimeout(micRecoveryTimer); micRecoveryTimer = null }
       sidetoneRequest++
-      releaseSidetoneGraph(true)
+      releaseSidetoneGraph(false)
       resetLocalMeterSource()
     } else {
+      for (const track of stream.getAudioTracks()) track.enabled = true
       if (inputChangeWhileMuted) {
         inputChangeWhileMuted = false
         void handleDeviceChange()
@@ -2198,7 +2262,9 @@ export const useVoiceCallStore = defineStore('voiceCall', () => {
       }
       if (sidetone.value) void startSidetoneGraph()
     }
+    syncMutedSender(pc, stream)
     persistCallSnapshot()
+    void collectAudioStats().then((log) => reportMicDiagnostic('voice-call-mute-state', log))
   }
 
   /**
